@@ -129,3 +129,25 @@ def test_retrainer_cv_and_tuning():
     pred = model.predict(pd.Series([POS, NEG, ""]))
     assert pred.shape == (3, 2) and np.isfinite(pred).all()
     assert pred[0, 0] > pred[1, 0]
+
+
+def test_retrainer_punctuation_option(tmp_path):
+    """`punctuation=True` adds punctuation tokens and features to the refitted ridge only."""
+    import joblib
+
+    base, eb, coch = _synthetic_setup()
+    eb = eb.copy()
+    eb.loc[eb.index % 2 == 0, "text"] += " !!"
+    rt = PolitRetrainer(base, eb, semeval=None, punctuation=True)
+    assert rt.changed_features and rt.params["A"]["punctuation"]
+    assert not PolitRetrainer(base, eb, semeval=None).changed_features
+    ridge = rt.fit_axis("A", [(coch["text"], minmax_to_emobank(coch["A_raw"]), 0.5)])
+    feats = ridge.named_steps["features"]
+    assert "punct" in dict(feats.transformer_list)
+    assert "!!" in feats.transformer_list[0][1].vocabulary_
+    cv = cochrane_cv(rt, coch, "A", 0.0)  # weight 0 still refits with the new features
+    assert np.isfinite(cv["oof_spearman"])
+    model = rt.assemble(None, ridge)
+    joblib.dump(model, tmp_path / "m.joblib")
+    pred = joblib.load(tmp_path / "m.joblib").predict(pd.Series([HIGH + " !!", LOW, ""]))
+    assert pred.shape == (3, 2) and np.isfinite(pred).all()

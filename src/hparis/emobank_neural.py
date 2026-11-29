@@ -45,9 +45,11 @@ from hparis.benchmarks import load_parlasent
 from hparis.emobank import (
     DEFAULT_A_PARAMS,
     DEFAULT_V_PARAMS,
+    PunctuationFeatures,
     build_model,
     load_emobank,
     load_semeval_vreg,
+    punct_tokenize,
     rescale_to_emobank,
 )
 
@@ -332,17 +334,34 @@ def _build_sif_ridge(emb: WordEmbeddings, *, sif_a: float, alpha: float, remove_
 
 
 def _build_concat_ridge(
-    emb: WordEmbeddings, *, sif_a: float, alpha: float, sublinear_tf: bool, w_sif: float
+    emb: WordEmbeddings, *, sif_a: float, alpha: float, sublinear_tf: bool, w_sif: float,
+    punctuation: bool = False,
 ) -> Pipeline:
-    features = FeatureUnion(
-        [
-            ("words", TfidfVectorizer(ngram_range=(1, 2), min_df=1, sublinear_tf=sublinear_tf, dtype=np.float32)),
-            ("chars", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=2,
-                                      sublinear_tf=sublinear_tf, dtype=np.float32)),
-            ("sif", SIFVectorizer(emb, sif_a=sif_a, remove_pc1=True, l2_normalize=True)),
-        ],
-        transformer_weights={"words": 1.0, "chars": 1.0, "sif": w_sif},
+    """TF-IDF words (1-2) + chars (3-5) + weighted SIF embeddings -> Ridge.
+
+    With `punctuation=True` the word TF-IDF keeps expressive punctuation tokens
+    (`! !! ? ...` and an `__ALLCAPS__` marker, `emobank.punct_tokenize`) and five
+    standardised per-sentence punctuation features (`emobank.PunctuationFeatures`)
+    are appended, as in the TF-IDF teacher's punctuation option.
+    """
+    word_kwargs = (
+        {"tokenizer": punct_tokenize, "token_pattern": None, "lowercase": False}
+        if punctuation else {}
     )
+    transformers: list[tuple[str, object]] = [
+        ("words", TfidfVectorizer(ngram_range=(1, 2), min_df=1, sublinear_tf=sublinear_tf,
+                                  dtype=np.float32, **word_kwargs)),
+        ("chars", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=2,
+                                  sublinear_tf=sublinear_tf, dtype=np.float32)),
+        ("sif", SIFVectorizer(emb, sif_a=sif_a, remove_pc1=True, l2_normalize=True)),
+    ]
+    weights = {"words": 1.0, "chars": 1.0, "sif": w_sif}
+    if punctuation:
+        transformers.append(
+            ("punct", Pipeline([("extract", PunctuationFeatures()), ("scale", StandardScaler())]))
+        )
+        weights["punct"] = 1.0
+    features = FeatureUnion(transformers, transformer_weights=weights)
     return Pipeline([("features", features), ("ridge", Ridge(alpha=alpha))])
 
 

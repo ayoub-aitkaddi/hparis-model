@@ -18,6 +18,12 @@ agree with these labels. `train` adds the Cochrane items (and optionally the Gen
 scores) to the neural teacher's training set with a domain weight tuned by 5-fold
 cross-validation on Cochrane grouped by speaker, and saves the best configuration to
 `models/emobank_neural_polit.joblib`. No pretrained model is used anywhere.
+
+`train --punctuation` refits the ridge members with expressive punctuation tokens and five
+per-sentence punctuation features (`emobank.punct_tokenize`, `emobank.PunctuationFeatures`):
+
+    python -m hparis.polit_labels --model-path models/emobank_neural_polit_punct.joblib \
+        train --punctuation --reference models/emobank_neural_polit.joblib
 """
 from __future__ import annotations
 
@@ -231,6 +237,7 @@ def _concat_params(pipe) -> dict:
     return {
         "emb": sif.embeddings, "sif_a": sif.sif_a, "alpha": pipe.named_steps["ridge"].alpha,
         "sublinear_tf": parts["words"].sublinear_tf, "w_sif": feats.transformer_weights["sif"],
+        "punctuation": "punct" in parts,
     }
 
 
@@ -240,15 +247,23 @@ class PolitRetrainer:
     The base model is `w_c * concat_ridge + (1 - w_c) * sif_mlp` per axis. Only the ridge
     member is refitted, on EmoBank train+dev (plus SemEval V-reg for valence, as in the base
     model) and the extra items with a per-item sample weight; the MLP member is kept as is.
+    `punctuation` (None keeps the base setting) switches the refitted ridge members to the
+    punctuation-aware feature set of `_build_concat_ridge`.
     """
 
     def __init__(self, base: DualAxisNeuralModel, eb_train: pd.DataFrame,
-                 semeval: pd.DataFrame | None = None):
+                 semeval: pd.DataFrame | None = None, *, punctuation: bool | None = None):
         self.base = base
         self.eb_train = eb_train.reset_index(drop=True)
         self.semeval = semeval
         self.params = {"V": _concat_params(base.v_models[0][1]),
                        "A": _concat_params(base.a_models[0][1])}
+        # True when the refitted ridge differs from the base one even without extra items.
+        self.changed_features = False
+        if punctuation is not None:
+            for params in self.params.values():
+                self.changed_features |= params["punctuation"] != bool(punctuation)
+                params["punctuation"] = bool(punctuation)
 
     def _base_data(self, axis: str) -> tuple[pd.Series, np.ndarray]:
         texts, y = self.eb_train["text"], self.eb_train[axis].to_numpy(dtype=float)
@@ -309,7 +324,8 @@ def cochrane_cv(
     y_raw = coch[f"{axis}_raw"].to_numpy(dtype=float)
     oof = np.full(len(coch), np.nan)
     fold_sp = []
-    no_extra = weight <= 0 and all(w <= 0 for *_, w in (other_extras or []))
+    no_extra = (weight <= 0 and all(w <= 0 for *_, w in (other_extras or []))
+                and not retrainer.changed_features)
     gkf = GroupKFold(n_splits=n_folds, shuffle=True, random_state=seed)
     for tr, te in gkf.split(coch, groups=coch["speaker"]):
         if no_extra:  # nothing fold-dependent to learn: the base ridge member is the model
@@ -373,7 +389,8 @@ def ga_cv(
             y_eb = rescale_to_emobank(ga["A_raw"].iloc[tr], retrainer.eb_train["A"])
             ridge = retrainer.fit_axis("A", [*fixed, (ga["text"].iloc[tr], y_eb, ga_weight)])
         else:
-            ridge = retrainer.fit_axis("A", fixed) if fixed else _ridge_of(retrainer.base, "A")
+            ridge = (retrainer.fit_axis("A", fixed) if fixed or retrainer.changed_features
+                     else _ridge_of(retrainer.base, "A"))
         oof[te] = retrainer.predict_axis("A", ridge, ga["text"].iloc[te])
         if ga_weight <= 0:  # the model does not depend on the fold: one pass is enough
             oof = retrainer.predict_axis("A", ridge, ga["text"])
@@ -413,16 +430,22 @@ def run_validation() -> dict:
     }
 
 
-def run_training(v_grid: list[float], a_grid: list[float], ga_grid: list[float]) -> tuple[
-        DualAxisNeuralModel, dict]:
-    """Table B: tune Cochrane (and Gennaro-Ash) domain weights, refit and evaluate."""
+def run_training(
+    v_grid: list[float], a_grid: list[float], ga_grid: list[float], *,
+    punctuation: bool = False, reference: Path | None = None,
+) -> tuple[DualAxisNeuralModel, dict]:
+    """Table B: tune Cochrane (and Gennaro-Ash) domain weights, refit and evaluate.
+
+    `punctuation=True` refits the ridge members with the punctuation-aware feature set;
+    `reference` (e.g. the plain polit model) is evaluated alongside on the same benchmarks.
+    """
     from hparis.benchmarks import load_parlasent
 
     base = load_neural()
     eb = load_emobank()
     eb_train = eb[eb["split"].isin(["train", "dev"])].reset_index(drop=True)
     eb_test = eb[eb["split"] == "test"].reset_index(drop=True)
-    retrainer = PolitRetrainer(base, eb_train, load_semeval_vreg())
+    retrainer = PolitRetrainer(base, eb_train, load_semeval_vreg(), punctuation=punctuation)
     coch = load_cochrane()
     pairs = load_gennaro_ash_pairs()
     ga = gennaro_ash_scores(pairs)
@@ -442,12 +465,15 @@ def run_training(v_grid: list[float], a_grid: list[float], ga_grid: list[float])
     a_ridge = retrainer.fit_axis("A", [*coch_a, (ga["text"], ga_y, w_ga)])
     report = {"chosen": {"cochrane_weight_V": w_v, "cochrane_weight_A": w_a,
                          "gennaro_ash_weight_A": w_ga},
+              "punctuation": punctuation,
               "grid_V": rows_v, "grid_A": rows_a, "grid_gennaro_ash": rows_ga,
               "gennaro_ash_cv": ga_rows}
     model = retrainer.assemble(v_ridge, a_ridge, metadata={"polit_report": report})
     ps = load_parlasent()
     report["final"] = {"polit": evaluate_model(model, eb_test, ps),
                        "base": evaluate_model(base, eb_test, ps)}
+    if reference is not None and Path(reference).exists():
+        report["final"]["reference"] = evaluate_model(load_neural(reference), eb_test, ps)
     return model, report
 
 
@@ -460,22 +486,29 @@ def main() -> None:
     tr.add_argument("--v-grid", type=float, nargs="+", default=[0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 1.0])
     tr.add_argument("--a-grid", type=float, nargs="+", default=[0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 1.0])
     tr.add_argument("--ga-grid", type=float, nargs="+", default=[0.0, 0.25, 0.5, 1.0, 2.0])
+    tr.add_argument("--punctuation", action="store_true",
+                    help="punctuation tokens + 5 punctuation features in the ridge members")
+    tr.add_argument("--reference", type=Path, default=None,
+                    help="saved model evaluated alongside (e.g. the plain polit model)")
     bm = sub.add_parser("benchmark")
     bm.add_argument("--nrows", type=int, default=10_000)
+    p.add_argument("--model-path", type=Path, default=POLIT_FILE,
+                   help="model saved by `train` / timed by `benchmark`")
     p.add_argument("--out", type=Path, default=None, help="optional JSON report path")
     args = p.parse_args()
 
     if args.cmd == "validate":
         report = run_validation()
     elif args.cmd == "train":
-        model, report = run_training(args.v_grid, args.a_grid, args.ga_grid)
-        config.MODELS_DIR.mkdir(exist_ok=True)
-        joblib.dump({"model": model, "report": report}, POLIT_FILE)
-        print(f"saved -> {POLIT_FILE}")
+        model, report = run_training(args.v_grid, args.a_grid, args.ga_grid,
+                                     punctuation=args.punctuation, reference=args.reference)
+        Path(args.model_path).parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump({"model": model, "report": report}, args.model_path)
+        print(f"saved -> {args.model_path}")
     else:
         from hparis.emobank_neural import benchmark_10k_speeches
 
-        report = benchmark_10k_speeches(model_path=POLIT_FILE, n_speeches=args.nrows)
+        report = benchmark_10k_speeches(model_path=args.model_path, n_speeches=args.nrows)
     text = json.dumps(report, indent=2, default=float)
     print(text)
     if args.out is not None:
