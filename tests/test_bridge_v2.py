@@ -15,6 +15,7 @@ from hparis.bridge_v2 import (
     BridgeV2,
     adversarial_auc,
     candidate_columns,
+    rescore_sample,
     run_audit,
     v2_bridge_columns,
 )
@@ -118,6 +119,27 @@ def test_rating_scale_teacher_is_unclipped() -> None:
     scores = mimic.teacher_scores(pd.Series(["One sentence. Another one!"]))
     np.testing.assert_allclose(scores.to_numpy()[0], rating_to_unit(np.array([5.4, 0.8])))
     assert scores.to_numpy()[0, 0] > 1.0 and scores.to_numpy()[0, 1] < 0.0
+
+
+def test_rescore_sample_replaces_targets_by_id(tmp_path) -> None:
+    """Cached targets are replaced by the new teacher's, matched by id, row order kept."""
+    train = pd.DataFrame({config.ID_COL: [10, 11, 12, 13],
+                          config.TEXT_COL: ["a", "bb", "ccc", "dddd"]})
+    path = tmp_path / "train.csv"
+    train.to_csv(path, index=False)
+    en = pd.DataFrame({config.ID_COL: [12, 10], "source": "uk_commons", V: 0.0, A: 0.0})
+    fr = pd.DataFrame({config.ID_COL: [99], "source": "senat"})
+
+    def teacher(text: pd.Series) -> pd.DataFrame:
+        n = text.str.len().to_numpy(dtype=float)
+        return pd.DataFrame({V: n, A: -n}, index=text.index)
+
+    out = rescore_sample({"en": en, "fr": fr}, teacher, chunksize=2, path=path)
+    np.testing.assert_allclose(out["en"][V], [3.0, 1.0])
+    np.testing.assert_allclose(out["en"][A], [-3.0, -1.0])
+    assert out["fr"] is fr and en[V].eq(0.0).all()  # input sample left untouched
+    with pytest.raises(ValueError):
+        rescore_sample({"en": en.assign(**{config.ID_COL: [12, 77]}), "fr": fr}, teacher, path=path)
 
 
 @pytest.mark.parametrize("n_models", [1, 3])

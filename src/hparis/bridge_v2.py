@@ -252,6 +252,34 @@ def build_sample(teacher_fn, per_source: int = 75_000, n_french: int = 20_000,
     return {"en": df_en, "fr": df_fr.head(n_french).reset_index(drop=True)}
 
 
+def rescore_sample(sample: dict[str, pd.DataFrame], teacher_fn, chunksize: int = 20_000,
+                   path: Path | None = None) -> dict[str, pd.DataFrame]:
+    """Replace the teacher targets of a cached English sample by those of `teacher_fn`.
+
+    The cache keeps no text, so the train file is streamed once and only the cached English
+    speeches (matched by id) are scored. Row order and the French sample are unchanged.
+    """
+    path = path or config.DATA_RAW / f"{config.TRAIN_FILE}.csv"
+    df_en = sample["en"]
+    wanted = set(df_en[config.ID_COL])
+    scored = []
+    for chunk in pd.read_csv(path, usecols=[config.ID_COL, config.TEXT_COL], chunksize=chunksize):
+        chunk = chunk[chunk[config.ID_COL].isin(wanted)].drop_duplicates(config.ID_COL)
+        if len(chunk):
+            scores = teacher_fn(chunk[config.TEXT_COL])
+            scored.append(pd.DataFrame({t: scores[t].to_numpy(dtype=np.float32)
+                                        for t in config.TARGETS},
+                                       index=chunk[config.ID_COL].to_numpy()))
+        del chunk
+    targets = pd.concat(scored).reindex(df_en[config.ID_COL].to_numpy())
+    if targets.isna().any().any():
+        raise ValueError(f"{int(targets.isna().any(axis=1).sum())} cached speeches not found")
+    df_en = df_en.copy()
+    for t in config.TARGETS:
+        df_en[t] = targets[t].to_numpy()
+    return {**sample, "en": df_en}
+
+
 def run_audit(sample: dict[str, pd.DataFrame], n_adv: int = 20_000,
               threshold: float = ADV_THRESHOLD, use_mlp: bool | str = "auto",
               compare_old: bool = True) -> tuple[BridgeV2, dict]:

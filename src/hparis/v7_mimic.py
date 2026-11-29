@@ -26,6 +26,10 @@ uses `hparis.bridge_v2` (adversarially screened columns, LightGBM + MLP).
     python -m hparis.v7_mimic fit --glove --extra   # -> models/v7_mimic.joblib
     python -m hparis.v7_mimic fit --teacher neural --bridge v2 --per-source 75000 \
         --cache data/processed/bridge2_sample.joblib --out models/v7_mimic_neural_bridge2.joblib
+    python -m hparis.v7_mimic fit --teacher neural --bridge v2 \
+        --teacher-path models/emobank_neural_polit.joblib \
+        --cache data/processed/bridge2_sample.joblib \
+        --rescore data/processed/bridge2_sample_polit.joblib --out models/v7_mimic_polit.joblib
     python -m hparis.v7_mimic validate   # validity checks and comparison with v6
     python -m hparis.v7_mimic submit     # full test set -> submissions/s1_emobank_mimic.csv
 """
@@ -251,16 +255,20 @@ def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
 
 def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
               include_glove: bool = False, extra: bool = False, teacher: str = "tfidf",
-              bridge: str = "v1", cache: Path | None = None) -> EmoBankMimic:
+              bridge: str = "v1", cache: Path | None = None,
+              teacher_path: Path | None = None, rescore: Path | None = None) -> EmoBankMimic:
     """Train (or load) the teacher, fit the bridge and calibrate the output spread.
 
-    `teacher="neural"` uses `models/emobank_neural.joblib` instead of the TF-IDF teacher.
+    `teacher="neural"` uses `models/emobank_neural.joblib` (or `teacher_path`, e.g. the
+    variant retrained with political labels) instead of the TF-IDF teacher.
     `bridge="v2"` uses `hparis.bridge_v2` (adversarially screened columns, LightGBM + MLP);
     its English sample is read from `cache` when the file exists, else built and saved there.
+    `rescore` (bridge v2 only): the cached sample is re-scored with the current teacher and
+    saved to this path, or read from it when it already exists.
     """
     start = time.perf_counter()
     if teacher == "neural":
-        model = neural_teacher()
+        model = neural_teacher(teacher_path or NEURAL_FILE)
     else:
         text_model, teacher_report = fit_text_model(use_semeval=False)
         model = EmoBankMimic(text_model=text_model, chunk_words=1)
@@ -271,8 +279,14 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
     if bridge == "v2":
         from hparis import bridge_v2
 
-        if cache is not None and Path(cache).exists():
+        if rescore is not None and Path(rescore).exists():
+            sample = joblib.load(rescore)
+        elif cache is not None and Path(cache).exists():
             sample = joblib.load(cache)
+            if rescore is not None:
+                sample = bridge_v2.rescore_sample(sample, model.teacher_scores)
+                Path(rescore).parent.mkdir(parents=True, exist_ok=True)
+                joblib.dump(sample, rescore)
         else:
             sample = bridge_v2.build_sample(model.teacher_scores, per_source=per_source)
             if cache is not None:
@@ -379,6 +393,10 @@ def main(argv: list[str] | None = None) -> None:
                        help="v2: adversarially screened columns, LightGBM + MLP (hparis.bridge_v2)")
     fit_p.add_argument("--cache", type=Path, default=None,
                        help="bridge v2 English sample (read if present, written otherwise)")
+    fit_p.add_argument("--teacher-path", type=Path, default=None,
+                       help="neural teacher file (default models/emobank_neural.joblib)")
+    fit_p.add_argument("--rescore", type=Path, default=None,
+                       help="re-score the cached sample with this teacher and save it here")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -390,7 +408,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "fit":
         model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra,
-                          teacher=args.teacher, bridge=args.bridge, cache=args.cache)
+                          teacher=args.teacher, bridge=args.bridge, cache=args.cache,
+                          teacher_path=args.teacher_path, rescore=args.rescore)
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":
