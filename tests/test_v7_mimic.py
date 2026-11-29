@@ -148,6 +148,24 @@ def test_extra_columns_exclude_source_language_surface() -> None:
     header = ["en_thanks_density", "en_pronoun_we_density", "nrc_D_max", "nrc_D_mean",
               "log_n_words", "exclamation_density", "native_applause_cue", "glove_mean_00"]
     assert extra_bridge_columns(header) == ["en_pronoun_we_density", "nrc_D_max"]
+
+
+def test_punctuation_teacher_roundtrip(tmp_path) -> None:
+    """A punctuation-enabled DualAxisTextModel pickles cleanly inside EmoBankMimic."""
+    texts = [f"this is {w} news" for w in POSITIVE] * 4 + [f"THIS IS {w.upper()}!!" for w in NEGATIVE] * 4
+    y = np.array([[4.5, 2.2]] * 20 + [[1.5, 4.3]] * 20, dtype=float)
+    teacher = DualAxisTextModel(
+        build_model(alpha=1.0, min_df_w=1, min_df_c=1, punctuation=True),
+        build_model(alpha=1.0, min_df_w=1, min_df_c=1, punctuation=True),
+    ).fit(texts, y)
+    mimic = EmoBankMimic(text_model=teacher)
+    mimic.fit_bridge(_speeches(120, "uk_commons", 4), n_folds=3)
+    calib = _speeches(40, "assemblee", 5)
+    mimic.calibrate(calib, {V: 0.05, A: 0.04})
+    path = tmp_path / "mimic_punct.joblib"
+    mimic.save(path)
+    reloaded = EmoBankMimic.load(path)
+    pd.testing.assert_frame_equal(reloaded.predict(calib), mimic.predict(calib))
     df = _speeches(90, "uk_commons", 4).assign(en_pronoun_we_density=0.1, nrc_D_max=0.5)
     model = EmoBankMimic(text_model=_text_model()).fit_bridge(df, n_folds=3, extra=True)
     assert {"en_pronoun_we_density", "nrc_D_max"} <= set(model.bridge._cols_for(V))

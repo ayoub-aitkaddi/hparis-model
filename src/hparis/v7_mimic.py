@@ -217,10 +217,11 @@ def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
 
 
 def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
-              include_glove: bool = False, extra: bool = False) -> EmoBankMimic:
+              include_glove: bool = False, extra: bool = False,
+              punctuation: bool = False) -> EmoBankMimic:
     """Train the EmoBank-only teacher, fit the bridge and calibrate the output spread."""
     start = time.perf_counter()
-    text_model, teacher_report = fit_text_model(use_semeval=False)
+    text_model, teacher_report = fit_text_model(use_semeval=False, punctuation=punctuation)
     model = EmoBankMimic(text_model=text_model, chunk_words=1)
     model.report["teacher"] = teacher_report
     print("teacher (EmoBank only):", json.dumps({k: teacher_report[k] for k in
@@ -318,6 +319,8 @@ def main(argv: list[str] | None = None) -> None:
                        help="add the provided glove_mean_* columns to the bridge inputs")
     fit_p.add_argument("--extra", action="store_true",
                        help="add the unused en_* densities and nrc_D_min/max/q90 to the bridge")
+    fit_p.add_argument("--punctuation", action="store_true",
+                       help="use the punctuation-aware EmoBank teacher")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -328,7 +331,10 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
 
     if args.cmd == "fit":
-        model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra)
+        model = fit_mimic(
+            per_source=args.per_source, include_glove=args.glove, extra=args.extra,
+            punctuation=args.punctuation,
+        )
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":
