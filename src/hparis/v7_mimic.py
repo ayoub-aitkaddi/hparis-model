@@ -256,7 +256,8 @@ def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
 def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
               include_glove: bool = False, extra: bool = False, teacher: str = "tfidf",
               bridge: str = "v1", cache: Path | None = None,
-              teacher_path: Path | None = None, rescore: Path | None = None) -> EmoBankMimic:
+              teacher_path: Path | None = None, rescore: Path | None = None,
+              punctuation: bool = False) -> EmoBankMimic:
     """Train (or load) the teacher, fit the bridge and calibrate the output spread.
 
     `teacher="neural"` uses `models/emobank_neural.joblib` (or `teacher_path`, e.g. the
@@ -270,7 +271,7 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
     if teacher == "neural":
         model = neural_teacher(teacher_path or NEURAL_FILE)
     else:
-        text_model, teacher_report = fit_text_model(use_semeval=False)
+        text_model, teacher_report = fit_text_model(use_semeval=False, punctuation=punctuation)
         model = EmoBankMimic(text_model=text_model, chunk_words=1)
         model.report["teacher"] = teacher_report
         print("teacher (EmoBank only):", json.dumps({k: teacher_report[k] for k in
@@ -397,6 +398,8 @@ def main(argv: list[str] | None = None) -> None:
                        help="neural teacher file (default models/emobank_neural.joblib)")
     fit_p.add_argument("--rescore", type=Path, default=None,
                        help="re-score the cached sample with this teacher and save it here")
+    fit_p.add_argument("--punctuation", action="store_true",
+                       help="use the punctuation-aware EmoBank teacher")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -409,7 +412,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "fit":
         model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra,
                           teacher=args.teacher, bridge=args.bridge, cache=args.cache,
-                          teacher_path=args.teacher_path, rescore=args.rescore)
+                          teacher_path=args.teacher_path, rescore=args.rescore,
+                          punctuation=args.punctuation)
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":

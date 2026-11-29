@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 
@@ -28,9 +29,11 @@ import joblib
 import numpy as np
 import pandas as pd
 from scipy.stats import pearsonr, spearmanr
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import FeatureUnion, Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from hparis import config
 
@@ -41,6 +44,59 @@ AXES = {"V": config.TARGETS[0], "A": config.TARGETS[1]}
 ALPHAS = [0.3, 1.0, 2.0, 3.0, 5.0, 10.0]
 DEFAULT_V_PARAMS = {"sublinear_tf": True, "min_df_w": 1, "min_df_c": 2}
 DEFAULT_A_PARAMS = {"sublinear_tf": False, "min_df_w": 1, "min_df_c": 2}
+
+PUNCT_TOKEN_RE = re.compile(r"\.{2,}|…|!{2,}|!|\?|\b\w\w+\b")
+ELLIPSIS_RE = re.compile(r"\.{2,}|…")
+WORD_RE = re.compile(r"\b\w\w+\b")
+PUNCT_REPEAT_RE = re.compile(r"[!?]{2,}")
+
+
+def punct_tokenize(text: str) -> list[str]:
+    """Tokenize text while keeping expressive punctuation and an all-caps marker."""
+    tokens: list[str] = []
+    for match in PUNCT_TOKEN_RE.finditer(text):
+        tok = match.group(0)
+        if tok == "…" or tok.startswith("."):
+            tokens.append("...")
+        elif tok.startswith("!"):
+            tokens.append("!!" if len(tok) >= 2 else "!")
+        elif tok == "?":
+            tokens.append("?")
+        else:
+            tokens.append(tok.lower())
+            if sum(c.isalpha() for c in tok) >= 2 and tok.isupper():
+                tokens.append("__ALLCAPS__")
+    return tokens
+
+
+def _extract_punct_row(text: str) -> tuple[float, float, float, float, float]:
+    """Return (n_excl, n_quest, n_ellipsis, allcaps_share, has_punct_repeat) for one text."""
+    n_excl = float(text.count("!"))
+    n_quest = float(text.count("?"))
+    n_ellipsis = float(len(ELLIPSIS_RE.findall(text)))
+    words = WORD_RE.findall(text)
+    if words:
+        n_caps = sum(1 for w in words if sum(c.isalpha() for c in w) >= 2 and w.isupper())
+        allcaps_share = n_caps / len(words)
+    else:
+        allcaps_share = 0.0
+    has_repeat = 1.0 if PUNCT_REPEAT_RE.search(text) is not None else 0.0
+    return (n_excl, n_quest, n_ellipsis, allcaps_share, has_repeat)
+
+
+class PunctuationFeatures(BaseEstimator, TransformerMixin):
+    """Extract 5 expressive punctuation and capitalization features per sentence."""
+
+    def fit(self, X, y=None):
+        """Stateless transformer; returns self."""
+        return self
+
+    def transform(self, X) -> np.ndarray:
+        """Return float32 array of shape `(n_samples, 5)`."""
+        rows = [_extract_punct_row("" if t is None else str(t)) for t in X]
+        if not rows:
+            return np.zeros((0, 5), dtype=np.float32)
+        return np.asarray(rows, dtype=np.float32)
 
 
 def load_emobank(path=EMOBANK_FILE) -> pd.DataFrame:
@@ -81,16 +137,26 @@ def human_output_scale(path=EMOBANK_FILE) -> dict[str, tuple[float, float]]:
 def build_model(
     alpha: float = 3.0, *, sublinear_tf: bool = True, min_df_w: int = 2, min_df_c: int = 3,
     max_features_w: int | None = None, max_features_c: int | None = None,
-    w_words: float = 1.0, w_chars: float = 1.0,
+    w_words: float = 1.0, w_chars: float = 1.0, punctuation: bool = False,
 ) -> Pipeline:
     """TF-IDF words (1-2) + characters (3-5) -> Ridge (backward-compatible signature)."""
+    word_kwargs = (
+        {"tokenizer": punct_tokenize, "token_pattern": None, "lowercase": False}
+        if punctuation
+        else {}
+    )
+    transformers: list[tuple[str, object]] = [
+        ("words", TfidfVectorizer(ngram_range=(1, 2), min_df=min_df_w, max_features=max_features_w,
+                                  sublinear_tf=sublinear_tf, dtype=np.float32, **word_kwargs)),
+        ("chars", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=min_df_c,
+                                  max_features=max_features_c, sublinear_tf=sublinear_tf, dtype=np.float32)),
+    ]
+    if punctuation:
+        transformers.append(
+            ("punct", Pipeline([("extract", PunctuationFeatures()), ("scale", StandardScaler())]))
+        )
     features = FeatureUnion(
-        [
-            ("words", TfidfVectorizer(ngram_range=(1, 2), min_df=min_df_w, max_features=max_features_w,
-                                      sublinear_tf=sublinear_tf, dtype=np.float32)),
-            ("chars", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=min_df_c,
-                                      max_features=max_features_c, sublinear_tf=sublinear_tf, dtype=np.float32)),
-        ],
+        transformers,
         transformer_weights={"words": w_words, "chars": w_chars},
     )
     return Pipeline([("tfidf", features), ("ridge", Ridge(alpha=alpha))])
@@ -135,11 +201,11 @@ def pearson_by_axis(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
 
 def _fit_dual(
     eb_df: pd.DataFrame, alpha_v: float, alpha_a: float, v_params: dict, a_params: dict,
-    semeval_df: pd.DataFrame | None, semeval_weight: float,
+    semeval_df: pd.DataFrame | None, semeval_weight: float, punctuation: bool = False,
 ) -> DualAxisTextModel:
     """Fit a `DualAxisTextModel` on `eb_df` (+ optional rescaled SemEval V-reg for valence)."""
-    v_pipe = build_model(alpha=alpha_v, **v_params)
-    a_pipe = build_model(alpha=alpha_a, **a_params)
+    v_pipe = build_model(alpha=alpha_v, punctuation=punctuation, **v_params)
+    a_pipe = build_model(alpha=alpha_a, punctuation=punctuation, **a_params)
     model = DualAxisTextModel(v_pipe, a_pipe)
     if semeval_df is None or len(semeval_df) == 0 or semeval_weight <= 0.0:
         return model.fit(eb_df["text"], eb_df[["V", "A"]].to_numpy())
@@ -153,7 +219,7 @@ def _fit_dual(
 
 def tune_and_evaluate(
     df: pd.DataFrame, *, semeval_df: pd.DataFrame | None = None, semeval_weight: float = 1.0,
-    v_params: dict | None = None, a_params: dict | None = None,
+    v_params: dict | None = None, a_params: dict | None = None, punctuation: bool = False,
 ) -> tuple[DualAxisTextModel, dict]:
     """Tune alpha per axis on dev, report test once, refit on train+dev (+ optional SemEval V-reg)."""
     vp = DEFAULT_V_PARAMS if v_params is None else v_params
@@ -161,22 +227,26 @@ def tune_and_evaluate(
     parts = {s: df[df.split == s] for s in ("train", "dev", "test")}
     dev_scores = {}
     for alpha in ALPHAS:
-        m = _fit_dual(parts["train"], alpha, alpha, vp, ap, semeval_df, semeval_weight)
+        m = _fit_dual(parts["train"], alpha, alpha, vp, ap, semeval_df, semeval_weight,
+                      punctuation=punctuation)
         dev_scores[alpha] = spearman_by_axis(parts["dev"][["V", "A"]].to_numpy(), m.predict(parts["dev"].text))
     best_v = max(ALPHAS, key=lambda a: dev_scores[a]["V"])
     best_a = max(ALPHAS, key=lambda a: dev_scores[a]["A"])
 
     start = time.perf_counter()
-    model = _fit_dual(parts["train"], best_v, best_a, vp, ap, semeval_df, semeval_weight)
+    model = _fit_dual(parts["train"], best_v, best_a, vp, ap, semeval_df, semeval_weight,
+                      punctuation=punctuation)
     fit_s = time.perf_counter() - start
     test_true = parts["test"][["V", "A"]].to_numpy()
     test_pred = model.predict(parts["test"].text)
     test = spearman_by_axis(test_true, test_pred)
 
     train_dev = pd.concat([parts["train"], parts["dev"]], ignore_index=True)
-    final = _fit_dual(train_dev, best_v, best_a, vp, ap, semeval_df, semeval_weight)
+    final = _fit_dual(train_dev, best_v, best_a, vp, ap, semeval_df, semeval_weight,
+                      punctuation=punctuation)
     report = {
         "alpha": {"V": best_v, "A": best_a},
+        "punctuation": punctuation,
         "v_params": vp,
         "a_params": ap,
         "semeval_n": 0 if semeval_df is None else len(semeval_df),
@@ -192,7 +262,7 @@ def tune_and_evaluate(
 
 
 def fit_text_model(
-    use_semeval: bool = True, semeval_weight: float = 1.0,
+    use_semeval: bool = True, semeval_weight: float = 1.0, punctuation: bool = False,
 ) -> tuple[DualAxisTextModel, dict]:
     """Tune and fit the text model; `use_semeval=False` trains on EmoBank only (v7 teacher).
 
@@ -201,7 +271,9 @@ def fit_text_model(
     semeval = None
     if use_semeval and SEMEVAL_VREG_DIR.exists():
         semeval = load_semeval_vreg()
-    return tune_and_evaluate(load_emobank(), semeval_df=semeval, semeval_weight=semeval_weight)
+    return tune_and_evaluate(
+        load_emobank(), semeval_df=semeval, semeval_weight=semeval_weight, punctuation=punctuation
+    )
 
 
 def predict_targets(model: Pipeline | DualAxisTextModel, texts: pd.Series) -> pd.DataFrame:
@@ -231,13 +303,18 @@ def main() -> None:
     tr_p = sub.add_parser("train")
     tr_p.add_argument("--no-semeval", action="store_true", help="Train on EmoBank only.")
     tr_p.add_argument("--semeval-weight", type=float, default=1.0)
+    tr_p.add_argument("--punctuation", action="store_true",
+                      help="Keep expressive punctuation tokens and explicit punctuation features.")
     sc = sub.add_parser("score")
     sc.add_argument("--name", default="sample_x_test")
     sc.add_argument("--nrows", type=int, default=None)
     args = p.parse_args()
 
     if args.cmd == "train":
-        model, report = fit_text_model(use_semeval=not args.no_semeval, semeval_weight=args.semeval_weight)
+        model, report = fit_text_model(
+            use_semeval=not args.no_semeval, semeval_weight=args.semeval_weight,
+            punctuation=args.punctuation,
+        )
         config.MODELS_DIR.mkdir(exist_ok=True)
         joblib.dump({"model": model, "report": report}, MODEL_FILE)
         print(json.dumps(report, indent=2))
