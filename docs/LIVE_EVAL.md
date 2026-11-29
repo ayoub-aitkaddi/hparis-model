@@ -5,13 +5,14 @@ Ce guide décrit la procédure pour exécuter la prédiction sur une **machine f
 ## 1. Inventaire des besoins à l’inférence
 
 ### Fichier modèle requis
-- **Un seul fichier modèle** est nécessaire à la prédiction : `models/ensemble_v6.joblib`.
-- Les autres fichiers `models/*.joblib` (`emobank_tfidf.joblib`, `nrc_shrinkage.joblib`, `transfer.joblib`, `meta_stack.joblib`, `intensity.joblib`) ne servent qu’à l’assemblage (`python -m hparis.ensemble_fit --v6`) et sont déjà embarqués dans `models/ensemble_v6.joblib`.
-- **Attention git** : `models/*` (sauf `models/.gitkeep`) et `*.joblib` sont dans `.gitignore`. Il faut donc copier `models/ensemble_v6.joblib` manuellement (clé USB, Drive ou transfert local) dans le dossier `models/` de la machine cible.
+- **v7 (recommandé)** : un seul fichier modèle auto-porteur `models/v7_final_s14.joblib` (ou `models/v7_blend.joblib`).
+- **v6 (antérieur)** : `models/ensemble_v6.joblib`.
+- Les autres fichiers `models/*.joblib` (`emobank_tfidf.joblib`, `emobank_neural.joblib`, `emobank_neural_polit.joblib`, `v7_mimic.joblib`, `nrc_shrinkage.joblib`, `transfer.joblib`, `meta_stack.joblib`, `intensity.joblib`) ne servent qu’à l’assemblage et sont déjà embarqués dans le modèle final.
+- **Attention git** : `models/*` (sauf `models/.gitkeep`) et `*.joblib` sont dans `.gitignore`. Il faut donc copier le fichier modèle (`models/v7_final_s14.joblib`) manuellement (clé USB, Drive ou transfert local) dans le dossier `models/` de la machine cible.
 
 ### Ressources externes (`data/external`)
-- **Aucune** au moment de la prédiction : `models/ensemble_v6.joblib` est auto-porteur.
-- Les lexiques et tables de mots (Warriner, FAN, VADER `SentimentIntensityAnalyzer`, NRC français `FrenchNRCScorer`, NRC v2.1 pour `transfer_sent`) sont sérialisés dans `ensemble_v6.joblib`.
+- **Aucune** au moment de la prédiction : `models/v7_final_s14.joblib` est auto-porteur (il embarque l'ensemble v5 et l'imitation v7, plongements et tables de mots compris).
+- Les lexiques et tables de mots (Warriner, FAN, VADER `SentimentIntensityAnalyzer`, NRC français `FrenchNRCScorer`, NRC v2.1 pour `transfer_sent`) sont sérialisés dans les modèles.
 - En revanche, le paquet Python `nltk` doit être installé (pour désérialiser `SentimentIntensityAnalyzer` et `FrenchStemmer`), même si `data/external/nltk_data` n’est pas présent.
 
 ### Dépendances Python (`requirements.txt`)
@@ -42,43 +43,46 @@ Ce guide décrit la procédure pour exécuter la prédiction sur une **machine f
    ```
 3. **Placer les données et le modèle** :
    - Copier `x_test_final.csv` dans `data/raw/x_test_final.csv`.
-   - Copier `ensemble_v6.joblib` dans `models/ensemble_v6.joblib` (modèle par défaut de `live_predict`).
-4. **Lancer la commande unique de prédiction (10 000 lignes)** :
-   ```bash
+   - Copier `v7_final_s14.joblib` dans `models/v7_final_s14.joblib` (ou `models/ensemble_v6.joblib` pour la v6).
+4. **Lancer la commande unique de prédiction v7 (10 000 lignes)** :
+   ```powershell
    # Windows PowerShell :
    $env:PYTHONPATH="src"
-   python -m hparis.live_predict --nrows 10000 --out submissions/live.csv
+   python -m hparis.live_predict --model models/v7_final_s14.joblib --nrows 10000 --out submissions/live.csv
    ```
    ```bash
    # Linux / macOS :
-   PYTHONPATH=src python -m hparis.live_predict --nrows 10000 --out submissions/live.csv
+   PYTHONPATH=src python -m hparis.live_predict --model models/v7_final_s14.joblib --nrows 10000 --out submissions/live.csv
    ```
 
 ---
 
-## 3. Durées mesurées (simulation clone frais)
+## 3. Durées mesurées (simulation clone frais et v7)
 
-Simulation réalisée dans `%TEMP%\livecheck` (clone local de `gemini/night-live`, uniquement `data/raw` en jonction et `models/ensemble.joblib` copié, **sans `data/external`**) :
-- Ancien `models/ensemble.joblib` (2,53 Mo, sans `meta`/`bridge`/`intensity`) :
-  - `unsup_predict --method ensemble --nrows 10000` : **2,7 s**.
-  - `live_predict --nrows 10000 --chunksize 2000 --out submissions/live.csv` : vérifié sur clone frais juste après commit (voir rapport N3).
-- Avec la v6 complète (`emobank_chunk_words=1`, `transfer_sent`, `intensity`, `bridge`, `fr_nrc`), prévoir un temps plus long (quelques dizaines de secondes à ~1-2 min sur 10 000 lignes) tout en restant largement sous la limite de la démo.
+- **v7 (`V7Blend`, `live_predict --nrows 10000`)** : **25,33 s** sur CPU, **525,8 Mo** de RAM maximale (validé avec `pytest` et `ruff` verts).
+- **Composante neuronale seule (`emobank_neural` / `emobank_neural_polit`, 10 000 discours découpés en phrases)** : **17,89 s** à **18,0 s**.
+- **v6 (`models/ensemble_v6.joblib`, clone propre `.venv-clean`, sans `data/external`)** : **9,72 s** à **10,50 s**, **386,3 Mo** de RAM maximale (`docs/CLEAN_CLONE.md`).
+- **Plan B élève (`src/hparis/student.py`, `models/student.joblib`)** : **~4 s** pour 10 000 lignes (colonnes numériques uniquement, sans lecture du texte).
 
 ---
 
 ## 4. Liste de vérification avant 16h
 
-- [ ] `models/ensemble_v6.joblib` présent et non vide (copié depuis la dernière version v6 validée).
+- [ ] `models/v7_final_s14.joblib` présent et non vide (copié depuis la dernière version v7 validée ; plan B : `models/student.joblib`).
 - [ ] `data/raw/x_test_final.csv` présent.
 - [ ] `PYTHONPATH=src` défini (ou `pip install -e .` exécuté).
-- [ ] `python -m hparis.live_predict --nrows 10000 --out submissions/live.csv` s’exécute sans erreur ni accès réseau.
+- [ ] `python -m hparis.live_predict --model models/v7_final_s14.joblib --nrows 10000 --out submissions/live.csv` s’exécute sans erreur ni accès réseau.
 - [ ] Le fichier `submissions/live.csv` contient exactement 10 000 lignes, 3 colonnes (`id`, `valence_chunks_weighted_mean`, `arousal_chunks_weighted_mean`), aucun `NaN`, et toutes les valeurs dans `[0, 1]`.
 
 ---
 
-## 5. Dépannage rapide
+## 5. Dépannage rapide et Plan B (`src/hparis/student.py`)
 
-- **`FileNotFoundError: Model file not found: models/ensemble_v6.joblib`** : `models/` est ignoré par git. Copier `ensemble_v6.joblib` dans `models/`.
+- **Plan B si le modèle complet manque ou si la RAM/le temps manquent** : utiliser le modèle élève distillé (`src/hparis/student.py`, `models/student.joblib`), qui prédit à partir des seules colonnes numériques fournies sans lire le texte (~`4 s` pour `10 000` lignes) :
+  ```bash
+  PYTHONPATH=src python -m hparis.live_predict --model models/student.joblib --nrows 10000 --out submissions/live.csv
+  ```
+- **`FileNotFoundError: Model file not found`** : `models/` est ignoré par git. Copier `v7_final_s14.joblib` (ou `student.joblib` en plan B) dans `models/`.
 - **`ModuleNotFoundError: No module named 'hparis'`** : définir `PYTHONPATH=src` (ou exécuter `pip install -e . --no-deps`).
 - **`ModuleNotFoundError: No module named 'nltk'` (ou `scipy`, `lightgbm`, `joblib`)** : réinstaller avec `pip install -r requirements.txt`.
 - **Mémoire saturée (RAM < 2 Go)** : réduire la taille des morceaux avec `--chunksize 1000` ou `--chunksize 500`.
