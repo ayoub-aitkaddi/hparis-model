@@ -257,7 +257,7 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
               include_glove: bool = False, extra: bool = False, teacher: str = "tfidf",
               bridge: str = "v1", cache: Path | None = None,
               teacher_path: Path | None = None, rescore: Path | None = None,
-              punctuation: bool = False) -> EmoBankMimic:
+              punctuation: bool = False, bridge_preset: str = "default") -> EmoBankMimic:
     """Train (or load) the teacher, fit the bridge and calibrate the output spread.
 
     `teacher="neural"` uses `models/emobank_neural.joblib` (or `teacher_path`, e.g. the
@@ -266,6 +266,7 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
     its English sample is read from `cache` when the file exists, else built and saved there.
     `rescore` (bridge v2 only): the cached sample is re-scored with the current teacher and
     saved to this path, or read from it when it already exists.
+    `bridge_preset` (bridge v2 only) names the hyper-parameters in `bridge_v2.PRESETS`.
     """
     start = time.perf_counter()
     if teacher == "neural":
@@ -293,7 +294,7 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
             if cache is not None:
                 Path(cache).parent.mkdir(parents=True, exist_ok=True)
                 joblib.dump(sample, cache)
-        model.bridge, model.report["bridge"] = bridge_v2.run_audit(sample)
+        model.bridge, model.report["bridge"] = bridge_v2.run_audit(sample, preset=bridge_preset)
         del sample
     else:
         header = list(pd.read_csv(config.DATA_RAW / f"{config.TRAIN_FILE}.csv", nrows=0).columns)
@@ -400,6 +401,8 @@ def main(argv: list[str] | None = None) -> None:
                        help="re-score the cached sample with this teacher and save it here")
     fit_p.add_argument("--punctuation", action="store_true",
                        help="use the punctuation-aware EmoBank teacher")
+    fit_p.add_argument("--bridge-preset", choices=("default", "tuned"), default="default",
+                       help="bridge v2 hyper-parameters (hparis.bridge_v2.PRESETS)")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -413,7 +416,7 @@ def main(argv: list[str] | None = None) -> None:
         model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra,
                           teacher=args.teacher, bridge=args.bridge, cache=args.cache,
                           teacher_path=args.teacher_path, rescore=args.rescore,
-                          punctuation=args.punctuation)
+                          punctuation=args.punctuation, bridge_preset=args.bridge_preset)
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":
