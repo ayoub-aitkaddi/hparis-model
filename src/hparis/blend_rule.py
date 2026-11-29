@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--arousal-from", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    read = lambda p: pd.read_csv(p).set_index(config.ID_COL)  # noqa: E731
+    read = lambda p: pd.read_csv(p).set_index(config.ID_COL)
     template = pd.read_csv(config.SUBMISSION_TEMPLATE, usecols=[config.ID_COL])
     arousal = read(args.arousal_from).loc[template[config.ID_COL]]
     out = build_submission(read(args.ensemble), read(args.mimic), arousal, read_sources())
