@@ -1,4 +1,4 @@
-# hparis — Hackathon Paris
+# Hi!ckathon Hi!Paris
 
 Predict the **emotional tone** of parliamentary speeches:
 `valence_chunks_weighted_mean` and `arousal_chunks_weighted_mean` (multi-output regression).
