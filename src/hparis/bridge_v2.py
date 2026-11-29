@@ -59,6 +59,14 @@ TRANSLATION_PREFIXES = ("nrc_", GLOVE_PREFIX, "en_", "ctx_")
 NATIVE_PREFIX = "native_"
 CACHE_FILE = config.DATA_PROCESSED / "bridge2_sample.joblib"
 MLP_HIDDEN = (128, 64)
+# Named BridgeV2 settings; "default" is the original bridge. "tuned": 3-fold search on the
+# cached English sample (sitting groups) — more, faster-learning trees on fewer columns per
+# tree raise the arousal LightGBM fidelity; valence keeps its parameters.
+PRESETS: dict[str, dict] = {
+    "default": {},
+    "tuned": {"lgbm_params": {config.TARGETS[1]: {"learning_rate": 0.05, "n_estimators": 2000,
+                                                  "colsample_bytree": 0.5}}},
+}
 
 
 def candidate_columns(header: list[str]) -> list[str]:
@@ -108,32 +116,38 @@ def old_v7_columns(header: list[str]) -> dict[str, list[str]]:
 
 
 class AveragedRegressor:
-    """Equal-weight mean of several fitted regressors exposing `predict(x)`."""
+    """Weighted mean (equal weights by default) of fitted regressors exposing `predict(x)`."""
 
-    def __init__(self, models: list[object]) -> None:
+    def __init__(self, models: list[object], weights: list[float] | None = None) -> None:
         self.models = models
+        self.weights = weights
 
     def predict(self, x: np.ndarray) -> np.ndarray:
-        """Average of the members' predictions."""
-        return np.mean([m.predict(x) for m in self.models], axis=0)
+        """Weighted average of the members' predictions."""
+        # Models pickled before `weights` existed have no such attribute: equal weights.
+        return np.average([m.predict(x) for m in self.models], axis=0,
+                          weights=getattr(self, "weights", None))
 
 
-def make_mlp(seed: int = config.SEED, max_iter: int = 200) -> TransformedTargetRegressor:
+def make_mlp(seed: int = config.SEED, max_iter: int = 200, hidden: tuple[int, ...] = MLP_HIDDEN,
+             alpha: float = 1e-3) -> TransformedTargetRegressor:
     """Median imputation, standardised inputs and target, two hidden layers, early stopping.
 
     The teacher's raw spread is tiny (std ~0.02), so the target is standardised too; the
     prediction is mapped back to the raw scale by `TransformedTargetRegressor`.
     """
-    mlp = MLPRegressor(hidden_layer_sizes=MLP_HIDDEN, alpha=1e-3, batch_size=512,
+    mlp = MLPRegressor(hidden_layer_sizes=hidden, alpha=alpha, batch_size=512,
                        learning_rate_init=1e-3, early_stopping=True, validation_fraction=0.1,
                        n_iter_no_change=8, max_iter=max_iter, random_state=seed)
     pipe = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), mlp)
     return TransformedTargetRegressor(regressor=pipe, transformer=StandardScaler())
 
 
-def make_lgbm(target: str, seed: int = config.SEED, n_jobs: int = 4) -> lgb.LGBMRegressor:
-    """LightGBM with the v7 bridge hyper-parameters of `target`."""
-    return lgb.LGBMRegressor(**{**LGB_PARAMS_BY_TARGET[target], "n_jobs": n_jobs}, random_state=seed)
+def make_lgbm(target: str, seed: int = config.SEED, n_jobs: int = 4,
+              overrides: dict | None = None) -> lgb.LGBMRegressor:
+    """LightGBM with the v7 bridge hyper-parameters of `target`, updated by `overrides`."""
+    params = {**LGB_PARAMS_BY_TARGET[target], "n_jobs": n_jobs, **(overrides or {})}
+    return lgb.LGBMRegressor(**params, random_state=seed)
 
 
 @dataclass
@@ -150,6 +164,10 @@ class BridgeV2:
         fidelity: out-of-fold Pearson of the retained regressor, per target.
         oof_fidelity: out-of-fold Pearson per target of `lgbm` and `lgbm_mlp`.
         adversarial: single-column AUC table used to select the native columns.
+        lgbm_params: per-target LightGBM parameters overriding the v7 bridge ones.
+        mlp_hidden, mlp_alpha: MLP hidden layer sizes and L2 penalty.
+        lgbm_weight: weight of LightGBM in the LightGBM/MLP average (MLP gets 1 - weight).
+        Defaults reproduce the original bridge; `PRESETS` holds searched alternatives.
     """
 
     feature_cols_by_target: dict[str, list[str]] = field(default_factory=dict)
@@ -162,6 +180,10 @@ class BridgeV2:
     oof_fidelity: dict = field(default_factory=dict)
     mlp_kept: dict = field(default_factory=dict)
     adversarial: dict = field(default_factory=dict)
+    lgbm_params: dict = field(default_factory=dict)
+    mlp_hidden: tuple[int, ...] = MLP_HIDDEN
+    mlp_alpha: float = 1e-3
+    lgbm_weight: float = 0.5
 
     @property
     def all_feature_cols(self) -> list[str]:
@@ -182,21 +204,29 @@ class BridgeV2:
             y = np.asarray(teacher[t], dtype=float)
             try_mlp = self.use_mlp is not False
             oof_l, oof_m = np.zeros(len(y)), np.zeros(len(y))
+            w = self.lgbm_weight
             for tr, va in folds:
-                oof_l[va] = make_lgbm(t, self.seed, self.n_jobs).fit(x[tr], y[tr]).predict(x[va])
+                oof_l[va] = self._lgbm(t).fit(x[tr], y[tr]).predict(x[va])
                 if try_mlp:
-                    oof_m[va] = make_mlp(self.seed).fit(x[tr], y[tr]).predict(x[va])
+                    oof_m[va] = self._mlp().fit(x[tr], y[tr]).predict(x[va])
             fid = {"lgbm": float(np.corrcoef(oof_l, y)[0, 1])}
             if try_mlp:
                 fid["mlp"] = float(np.corrcoef(oof_m, y)[0, 1])
-                fid["lgbm_mlp"] = float(np.corrcoef(0.5 * (oof_l + oof_m), y)[0, 1])
+                fid["lgbm_mlp"] = float(np.corrcoef(w * oof_l + (1 - w) * oof_m, y)[0, 1])
             self.oof_fidelity[t] = fid
             keep = (self.use_mlp is True) or (self.use_mlp == "auto" and fid.get("lgbm_mlp", -1) > fid["lgbm"])
             self.mlp_kept[t] = bool(keep)
             self.fidelity[t] = fid["lgbm_mlp"] if keep else fid["lgbm"]
-            lgbm = make_lgbm(t, self.seed, self.n_jobs).fit(x, y)
-            self.models[t] = AveragedRegressor([lgbm, make_mlp(self.seed).fit(x, y)]) if keep else lgbm
+            lgbm = self._lgbm(t).fit(x, y)
+            self.models[t] = (AveragedRegressor([lgbm, self._mlp().fit(x, y)], [w, 1 - w])
+                              if keep else lgbm)
         return self
+
+    def _lgbm(self, target: str) -> lgb.LGBMRegressor:
+        return make_lgbm(target, self.seed, self.n_jobs, self.lgbm_params.get(target))
+
+    def _mlp(self) -> TransformedTargetRegressor:
+        return make_mlp(self.seed, hidden=tuple(self.mlp_hidden), alpha=self.mlp_alpha)
 
 
 def oof_fidelity_old(df_en: pd.DataFrame, teacher: dict[str, pd.Series],
@@ -282,8 +312,11 @@ def rescore_sample(sample: dict[str, pd.DataFrame], teacher_fn, chunksize: int =
 
 def run_audit(sample: dict[str, pd.DataFrame], n_adv: int = 20_000,
               threshold: float = ADV_THRESHOLD, use_mlp: bool | str = "auto",
-              compare_old: bool = True) -> tuple[BridgeV2, dict]:
-    """Adversarial AUC, then fidelity of the old v7 columns, v2 columns and v2 + MLP."""
+              compare_old: bool = True, preset: str = "default") -> tuple[BridgeV2, dict]:
+    """Adversarial AUC, then fidelity of the old v7 columns, v2 columns and v2 + MLP.
+
+    `preset` names the BridgeV2 hyper-parameters in `PRESETS`.
+    """
     df_en, df_fr = sample["en"], sample["fr"]
     header = [c for c in df_en.columns if c not in config.TARGETS]
     cols = candidate_columns(header)
@@ -299,7 +332,9 @@ def run_audit(sample: dict[str, pd.DataFrame], n_adv: int = 20_000,
         report["oof_old_v7_columns"] = oof_fidelity_old(df_en, teacher)
         report["old_seconds"] = round(time.perf_counter() - start, 1)
     start = time.perf_counter()
-    bridge = BridgeV2(feature_cols_by_target={t: selected for t in config.TARGETS}, use_mlp=use_mlp)
+    bridge = BridgeV2(feature_cols_by_target={t: selected for t in config.TARGETS}, use_mlp=use_mlp,
+                      **PRESETS[preset])
+    report["preset"] = preset
     bridge.fit(df_en, teacher)
     bridge.adversarial = auc.round(4).to_dict()
     report["oof_v2"] = bridge.oof_fidelity

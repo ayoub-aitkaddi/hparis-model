@@ -154,3 +154,25 @@ def test_averaged_regressor(n_models: int) -> None:
 
     avg = AveragedRegressor([_Const(float(i)) for i in range(n_models)])
     np.testing.assert_allclose(avg.predict(np.zeros((4, 2))), np.mean(range(n_models)))
+
+
+def test_bridge_v2_preset_and_weighted_average() -> None:
+    """The tuned preset only overrides arousal LightGBM; a weighted average honours its weights."""
+    from hparis.bridge_v2 import PRESETS
+
+    tuned = BridgeV2(**PRESETS["tuned"], n_jobs=1)
+    assert tuned._lgbm(A).get_params()["n_estimators"] == 2000
+    assert tuned._lgbm(V).get_params() == BridgeV2(n_jobs=1)._lgbm(V).get_params()
+
+    class _Const:
+        def __init__(self, v: float) -> None:
+            self.v = v
+
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return np.full(len(x), self.v)
+
+    x = np.zeros((3, 1))
+    np.testing.assert_allclose(AveragedRegressor([_Const(0.0), _Const(1.0)], [0.3, 0.7]).predict(x), 0.7)
+    old = AveragedRegressor([_Const(0.0), _Const(1.0)])
+    del old.weights  # as unpickled from a model saved before weights existed
+    np.testing.assert_allclose(old.predict(x), 0.5)
