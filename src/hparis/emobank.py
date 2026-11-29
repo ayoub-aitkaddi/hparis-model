@@ -27,7 +27,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
+from scipy.stats import pearsonr, spearmanr
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import FeatureUnion, Pipeline
@@ -128,6 +128,11 @@ def spearman_by_axis(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]
     return {axis: float(spearmanr(y_true[:, i], y_pred[:, i]).statistic) for i, axis in enumerate(AXES)}
 
 
+def pearson_by_axis(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
+    """Pearson correlation per axis (columns ordered as AXES)."""
+    return {axis: float(pearsonr(y_true[:, i], y_pred[:, i]).statistic) for i, axis in enumerate(AXES)}
+
+
 def _fit_dual(
     eb_df: pd.DataFrame, alpha_v: float, alpha_a: float, v_params: dict, a_params: dict,
     semeval_df: pd.DataFrame | None, semeval_weight: float,
@@ -164,7 +169,9 @@ def tune_and_evaluate(
     start = time.perf_counter()
     model = _fit_dual(parts["train"], best_v, best_a, vp, ap, semeval_df, semeval_weight)
     fit_s = time.perf_counter() - start
-    test = spearman_by_axis(parts["test"][["V", "A"]].to_numpy(), model.predict(parts["test"].text))
+    test_true = parts["test"][["V", "A"]].to_numpy()
+    test_pred = model.predict(parts["test"].text)
+    test = spearman_by_axis(test_true, test_pred)
 
     train_dev = pd.concat([parts["train"], parts["dev"]], ignore_index=True)
     final = _fit_dual(train_dev, best_v, best_a, vp, ap, semeval_df, semeval_weight)
@@ -176,11 +183,25 @@ def tune_and_evaluate(
         "semeval_weight": semeval_weight if semeval_df is not None else 0.0,
         "dev_spearman": dev_scores,
         "test_spearman": test,
+        "test_pearson": pearson_by_axis(test_true, test_pred),
         "fit_seconds_train": round(fit_s, 1),
         "n_train": len(parts["train"]),
         "n_test": len(parts["test"]),
     }
     return final, report
+
+
+def fit_text_model(
+    use_semeval: bool = True, semeval_weight: float = 1.0,
+) -> tuple[DualAxisTextModel, dict]:
+    """Tune and fit the text model; `use_semeval=False` trains on EmoBank only (v7 teacher).
+
+    SemEval V-reg is also skipped when its files are absent, as in the `train` command.
+    """
+    semeval = None
+    if use_semeval and SEMEVAL_VREG_DIR.exists():
+        semeval = load_semeval_vreg()
+    return tune_and_evaluate(load_emobank(), semeval_df=semeval, semeval_weight=semeval_weight)
 
 
 def predict_targets(model: Pipeline | DualAxisTextModel, texts: pd.Series) -> pd.DataFrame:
@@ -216,8 +237,7 @@ def main() -> None:
     args = p.parse_args()
 
     if args.cmd == "train":
-        sv = None if (args.no_semeval or not SEMEVAL_VREG_DIR.exists()) else load_semeval_vreg()
-        model, report = tune_and_evaluate(load_emobank(), semeval_df=sv, semeval_weight=args.semeval_weight)
+        model, report = fit_text_model(use_semeval=not args.no_semeval, semeval_weight=args.semeval_weight)
         config.MODELS_DIR.mkdir(exist_ok=True)
         joblib.dump({"model": model, "report": report}, MODEL_FILE)
         print(json.dumps(report, indent=2))

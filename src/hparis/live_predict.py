@@ -6,9 +6,11 @@
 
 Streams test CSVs in chunks using `model.required_columns()` (`usecols`) and validates
 schema, finiteness, and `[0, 1]` bounds (`docs/LIVE_EVAL.md`: 10k rows in ~22s on CPU,
-under 1-2 GB RAM). Consumes `models/ensemble*.joblib` and writes submission CSVs.
+under 1-2 GB RAM). Consumes any saved scorer exposing `required_columns()` and `predict(df)`:
+`models/ensemble*.joblib` (v6, default) or `models/v7_mimic.joblib` (`hparis.v7_mimic`).
 
     python -m hparis.live_predict --nrows 10000 --out submissions/live.csv
+    python -m hparis.live_predict --model models/v7_mimic.joblib --nrows 10000
 """
 from __future__ import annotations
 
@@ -16,11 +18,12 @@ import argparse
 import time
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 
 from hparis import config
-from hparis.ensemble import ENSEMBLE_FILE, EnsembleScorer
+from hparis.ensemble import ENSEMBLE_FILE
 
 
 def validate_submission(sub: pd.DataFrame, expected_rows: int | None = None) -> None:
@@ -43,8 +46,17 @@ def validate_submission(sub: pd.DataFrame, expected_rows: int | None = None) -> 
         )
 
 
+def load_model(path: Path) -> object:
+    """Load a saved scorer and check it has the two methods the live run needs."""
+    model = joblib.load(path)
+    for method in ("required_columns", "predict"):
+        if not callable(getattr(model, method, None)):
+            raise TypeError(f"{path} holds a {type(model).__name__} without `{method}()`")
+    return model
+
+
 def predict_csv(
-    model: EnsembleScorer,
+    model: object,
     csv_path: Path,
     nrows: int | None = 10_000,
     chunksize: int = 2_000,
@@ -70,7 +82,7 @@ def predict_csv(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Load the fitted ensemble, predict in chunks, validate and save CSV."""
+    """Load the fitted scorer, predict in chunks, validate and save CSV."""
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", type=Path, default=ENSEMBLE_FILE)
     p.add_argument("--input", type=Path, default=config.DATA_RAW / f"{config.TEST_FILE}.csv")
@@ -85,7 +97,7 @@ def main(argv: list[str] | None = None) -> None:
         raise FileNotFoundError(f"Input CSV not found: {args.input}")
 
     t0 = time.perf_counter()
-    model = EnsembleScorer.load(args.model)
+    model = load_model(args.model)
     t_load = time.perf_counter() - t0
     sub = predict_csv(model, args.input, nrows=args.nrows, chunksize=args.chunksize)
     args.out.parent.mkdir(parents=True, exist_ok=True)
