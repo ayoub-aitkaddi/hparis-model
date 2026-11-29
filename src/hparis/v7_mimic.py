@@ -19,7 +19,7 @@ module builds the most faithful imitation we can train from scratch:
 4. Output: the teacher's mean is kept; the spread is rescaled once, over all parliaments of
    the calibration set together, to the spread of EmoBank human ratings (as in v6).
 
-    python -m hparis.v7_mimic fit        # -> models/v7_mimic.joblib
+    python -m hparis.v7_mimic fit --glove --extra   # -> models/v7_mimic.joblib
     python -m hparis.v7_mimic validate   # validity checks and comparison with v6
     python -m hparis.v7_mimic submit     # full test set -> submissions/s1_emobank_mimic.csv
 """
@@ -103,19 +103,31 @@ class EmoBankMimic:
         return raw
 
     def fit_bridge(self, df_en: pd.DataFrame, n_folds: int = config.N_FOLDS,
-                   include_glove: bool = False) -> EmoBankMimic:
+                   include_glove: bool = False, extra: bool = False) -> EmoBankMimic:
         """Fit the bridge on English speeches to reproduce the raw teacher score.
 
         `df_en` needs `source`, `date` (sitting groups for the out-of-fold fidelity), the
         text and the bridge columns. Reaction cues are always excluded by the column
         selectors of `hparis.bridge`; the provided `glove_mean_*` columns only when asked.
+        `extra` adds `extra_bridge_columns` to both axes.
         """
         teacher = self.teacher_scores(df_en[config.TEXT_COL])
-        self.bridge = FrenchBridge(n_folds=n_folds, include_glove=include_glove).fit(df_en, {t: teacher[t] for t in config.TARGETS})
+        header = list(df_en.columns)
+        by_target = {}
+        if extra:
+            added = extra_bridge_columns(header)
+            by_target = {
+                config.TARGETS[0]: valence_bridge_columns(header, include_glove=include_glove) + added,
+                config.TARGETS[1]: arousal_bridge_columns(header, include_glove=include_glove) + added,
+            }
+        self.bridge = FrenchBridge(n_folds=n_folds, include_glove=include_glove,
+                                   feature_cols_by_target=by_target)
+        self.bridge.fit(df_en, {t: teacher[t] for t in config.TARGETS})
         self.report["bridge"] = {
             "n_english": len(df_en),
             "n_folds": n_folds,
             "include_glove": include_glove,
+            "extra_columns": extra,
             "oof_pearson": {AXES_NAME[t]: round(r, 4) for t, r in self.bridge.fidelity.items()},
             "teacher_mean_std": {AXES_NAME[t]: (round(float(teacher[t].mean()), 4),
                                                 round(float(teacher[t].std()), 4))
@@ -160,10 +172,28 @@ class EmoBankMimic:
 
 
 
-def bridge_input_columns(header: list[str], include_glove: bool = False) -> list[str]:
+def extra_bridge_columns(header: list[str]) -> list[str]:
+    """English-translation columns the v6 selectors leave out, for both axes.
+
+    These are the `en_*` densities used by neither axis and three NRC dominance statistics.
+    Source-language surface columns (lengths, punctuation) are not added: they are measured
+    on the original text, so French and English values are not comparable.
+    """
+    selected = set(valence_bridge_columns(header, include_glove=True))
+    selected |= set(arousal_bridge_columns(header, include_glove=True))
+    unused_en = [c for c in header if c.startswith("en_") and c not in selected]
+    dominance = [c for c in ("nrc_D_min", "nrc_D_max", "nrc_D_q90") if c in header]
+    return [c for c in unused_en + dominance if c not in REACTION_COLS]
+
+
+def bridge_input_columns(header: list[str], include_glove: bool = False,
+                         extra: bool = False) -> list[str]:
     """Union of the valence and arousal bridge columns available in `header`."""
-    return list(dict.fromkeys(valence_bridge_columns(header, include_glove=include_glove)
-                              + arousal_bridge_columns(header, include_glove=include_glove)))
+    cols = valence_bridge_columns(header, include_glove=include_glove)
+    cols += arousal_bridge_columns(header, include_glove=include_glove)
+    if extra:
+        cols += extra_bridge_columns(header)
+    return list(dict.fromkeys(cols))
 
 
 def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
@@ -187,7 +217,7 @@ def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
 
 
 def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
-              include_glove: bool = False) -> EmoBankMimic:
+              include_glove: bool = False, extra: bool = False) -> EmoBankMimic:
     """Train the EmoBank-only teacher, fit the bridge and calibrate the output spread."""
     start = time.perf_counter()
     text_model, teacher_report = fit_text_model(use_semeval=False)
@@ -197,10 +227,10 @@ def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
                                                  ("alpha", "test_pearson", "test_spearman")}))
 
     header = list(pd.read_csv(config.DATA_RAW / f"{config.TRAIN_FILE}.csv", nrows=0).columns)
-    cols = list(dict.fromkeys([*BASE_COLUMNS, "date", *bridge_input_columns(header, include_glove)]))
+    cols = list(dict.fromkeys([*BASE_COLUMNS, "date", *bridge_input_columns(header, include_glove, extra)]))
     df_en = sample_english(per_source, cols)
     print(f"bridge sample: {len(df_en)} English speeches", df_en["source"].value_counts().to_dict())
-    model.fit_bridge(df_en, n_folds=n_folds, include_glove=include_glove)
+    model.fit_bridge(df_en, n_folds=n_folds, include_glove=include_glove, extra=extra)
     del df_en
     print("bridge:", json.dumps(model.report["bridge"]))
 
@@ -286,6 +316,8 @@ def main(argv: list[str] | None = None) -> None:
     fit_p.add_argument("--per-source", type=int, default=20_000)
     fit_p.add_argument("--glove", action="store_true",
                        help="add the provided glove_mean_* columns to the bridge inputs")
+    fit_p.add_argument("--extra", action="store_true",
+                       help="add the unused en_* densities and nrc_D_min/max/q90 to the bridge")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -296,7 +328,7 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
 
     if args.cmd == "fit":
-        model = fit_mimic(per_source=args.per_source, include_glove=args.glove)
+        model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra)
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":

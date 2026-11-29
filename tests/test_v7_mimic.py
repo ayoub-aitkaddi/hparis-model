@@ -139,3 +139,16 @@ def test_glove_columns_only_on_request() -> None:
     assert "glove_mean_00" not in without.required_columns()
     assert "glove_mean_00" in with_glove.required_columns()
     assert with_glove.report["bridge"]["include_glove"] is True
+
+
+def test_extra_columns_exclude_source_language_surface() -> None:
+    """Extra bridge columns: unused en_* and NRC dominance, never length or reactions."""
+    from hparis.v7_mimic import extra_bridge_columns
+
+    header = ["en_thanks_density", "en_pronoun_we_density", "nrc_D_max", "nrc_D_mean",
+              "log_n_words", "exclamation_density", "native_applause_cue", "glove_mean_00"]
+    assert extra_bridge_columns(header) == ["en_pronoun_we_density", "nrc_D_max"]
+    df = _speeches(90, "uk_commons", 4).assign(en_pronoun_we_density=0.1, nrc_D_max=0.5)
+    model = EmoBankMimic(text_model=_text_model()).fit_bridge(df, n_folds=3, extra=True)
+    assert {"en_pronoun_we_density", "nrc_D_max"} <= set(model.bridge._cols_for(V))
+    assert {"en_pronoun_we_density", "nrc_D_max"} <= set(model.bridge._cols_for(A))
