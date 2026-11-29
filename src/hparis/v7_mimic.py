@@ -19,7 +19,13 @@ module builds the most faithful imitation we can train from scratch:
 4. Output: the teacher's mean is kept; the spread is rescaled once, over all parliaments of
    the calibration set together, to the spread of EmoBank human ratings (as in v6).
 
+Options: `--teacher neural` replaces the TF-IDF teacher by the from-scratch PPMI+SVD model
+(`hparis.emobank_neural`, still sentence level and on the raw rating scale); `--bridge v2`
+uses `hparis.bridge_v2` (adversarially screened columns, LightGBM + MLP).
+
     python -m hparis.v7_mimic fit --glove --extra   # -> models/v7_mimic.joblib
+    python -m hparis.v7_mimic fit --teacher neural --bridge v2 --per-source 75000 \
+        --cache data/processed/bridge2_sample.joblib --out models/v7_mimic_neural_bridge2.joblib
     python -m hparis.v7_mimic validate   # validity checks and comparison with v6
     python -m hparis.v7_mimic submit     # full test set -> submissions/s1_emobank_mimic.csv
 """
@@ -48,9 +54,36 @@ BASE_COLUMNS = [config.ID_COL, "source", config.TEXT_COL]
 AXES_NAME = {target: axis for axis, target in AXES.items()}
 
 
+NEURAL_FILE = config.MODELS_DIR / "emobank_neural.joblib"
+
+
 def rating_to_unit(values: pd.DataFrame | np.ndarray) -> pd.DataFrame | np.ndarray:
     """Map EmoBank 1-5 ratings to [0, 1] (affine, so the scale is not re-estimated)."""
     return (values - 1.0) / 4.0
+
+
+class RatingScaleTeacher:
+    """Expose a `DualAxisNeuralModel` on the raw 1-5 rating scale (no clipping).
+
+    `DualAxisNeuralModel.predict` clips to [0, 1]; the mimic needs the unclipped rating so
+    that `rating_to_unit` gives the same raw scale as the TF-IDF teacher.
+    """
+
+    def __init__(self, model: object) -> None:
+        self.model = model
+
+    def predict(self, texts) -> np.ndarray:
+        """[V, A] ratings on EmoBank's 1-5 scale, shape (n, 2)."""
+        return self.model.predict_1_5(texts)
+
+
+def neural_teacher(path: Path = NEURAL_FILE) -> EmoBankMimic:
+    """Unfitted mimic whose sentence teacher is the from-scratch PPMI+SVD neural model."""
+    bundle = joblib.load(path)
+    model = bundle["model"] if isinstance(bundle, dict) else bundle
+    mimic = EmoBankMimic(text_model=RatingScaleTeacher(model), chunk_words=1)
+    mimic.report["teacher"] = {"kind": "neural", "file": Path(path).name}
+    return mimic
 
 
 @dataclass
@@ -217,21 +250,43 @@ def sample_english(per_source: int, columns: list[str], frac: float = 0.12,
 
 
 def fit_mimic(per_source: int = 20_000, n_folds: int = config.N_FOLDS,
-              include_glove: bool = False, extra: bool = False) -> EmoBankMimic:
-    """Train the EmoBank-only teacher, fit the bridge and calibrate the output spread."""
-    start = time.perf_counter()
-    text_model, teacher_report = fit_text_model(use_semeval=False)
-    model = EmoBankMimic(text_model=text_model, chunk_words=1)
-    model.report["teacher"] = teacher_report
-    print("teacher (EmoBank only):", json.dumps({k: teacher_report[k] for k in
-                                                 ("alpha", "test_pearson", "test_spearman")}))
+              include_glove: bool = False, extra: bool = False, teacher: str = "tfidf",
+              bridge: str = "v1", cache: Path | None = None) -> EmoBankMimic:
+    """Train (or load) the teacher, fit the bridge and calibrate the output spread.
 
-    header = list(pd.read_csv(config.DATA_RAW / f"{config.TRAIN_FILE}.csv", nrows=0).columns)
-    cols = list(dict.fromkeys([*BASE_COLUMNS, "date", *bridge_input_columns(header, include_glove, extra)]))
-    df_en = sample_english(per_source, cols)
-    print(f"bridge sample: {len(df_en)} English speeches", df_en["source"].value_counts().to_dict())
-    model.fit_bridge(df_en, n_folds=n_folds, include_glove=include_glove, extra=extra)
-    del df_en
+    `teacher="neural"` uses `models/emobank_neural.joblib` instead of the TF-IDF teacher.
+    `bridge="v2"` uses `hparis.bridge_v2` (adversarially screened columns, LightGBM + MLP);
+    its English sample is read from `cache` when the file exists, else built and saved there.
+    """
+    start = time.perf_counter()
+    if teacher == "neural":
+        model = neural_teacher()
+    else:
+        text_model, teacher_report = fit_text_model(use_semeval=False)
+        model = EmoBankMimic(text_model=text_model, chunk_words=1)
+        model.report["teacher"] = teacher_report
+        print("teacher (EmoBank only):", json.dumps({k: teacher_report[k] for k in
+                                                     ("alpha", "test_pearson", "test_spearman")}))
+
+    if bridge == "v2":
+        from hparis import bridge_v2
+
+        if cache is not None and Path(cache).exists():
+            sample = joblib.load(cache)
+        else:
+            sample = bridge_v2.build_sample(model.teacher_scores, per_source=per_source)
+            if cache is not None:
+                Path(cache).parent.mkdir(parents=True, exist_ok=True)
+                joblib.dump(sample, cache)
+        model.bridge, model.report["bridge"] = bridge_v2.run_audit(sample)
+        del sample
+    else:
+        header = list(pd.read_csv(config.DATA_RAW / f"{config.TRAIN_FILE}.csv", nrows=0).columns)
+        cols = list(dict.fromkeys([*BASE_COLUMNS, "date", *bridge_input_columns(header, include_glove, extra)]))
+        df_en = sample_english(per_source, cols)
+        print(f"bridge sample: {len(df_en)} English speeches", df_en["source"].value_counts().to_dict())
+        model.fit_bridge(df_en, n_folds=n_folds, include_glove=include_glove, extra=extra)
+        del df_en
     print("bridge:", json.dumps(model.report["bridge"]))
 
     calib = pd.read_csv(CALIBRATION_FILE, usecols=model.required_columns())
@@ -318,6 +373,12 @@ def main(argv: list[str] | None = None) -> None:
                        help="add the provided glove_mean_* columns to the bridge inputs")
     fit_p.add_argument("--extra", action="store_true",
                        help="add the unused en_* densities and nrc_D_min/max/q90 to the bridge")
+    fit_p.add_argument("--teacher", choices=("tfidf", "neural"), default="tfidf",
+                       help="sentence teacher: TF-IDF Ridge (default) or the PPMI+SVD neural model")
+    fit_p.add_argument("--bridge", choices=("v1", "v2"), default="v1",
+                       help="v2: adversarially screened columns, LightGBM + MLP (hparis.bridge_v2)")
+    fit_p.add_argument("--cache", type=Path, default=None,
+                       help="bridge v2 English sample (read if present, written otherwise)")
     fit_p.add_argument("--out", type=Path, default=MIMIC_FILE)
     val_p = sub.add_parser("validate")
     val_p.add_argument("--model", type=Path, default=MIMIC_FILE)
@@ -328,7 +389,8 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
 
     if args.cmd == "fit":
-        model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra)
+        model = fit_mimic(per_source=args.per_source, include_glove=args.glove, extra=args.extra,
+                          teacher=args.teacher, bridge=args.bridge, cache=args.cache)
         model.save(args.out)
         print(f"saved -> {args.out} ({model.report['fit_seconds']}s)")
     elif args.cmd == "validate":
