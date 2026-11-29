@@ -24,7 +24,13 @@ make emobank affect   # best label-free candidate so far (CCC V 0.43, A 0.34): d
 
 ### v7 : lancer l’inférence
 
-Prérequis : installer `requirements.txt` et disposer du fichier modèle `models/v7_final_s14.joblib` (les artefacts `models/*.joblib` ne sont pas versionnés dans git).
+Prérequis : installer `requirements.txt`. Le modèle final `models/v7_final_s14.joblib` (55 Mo, point de contrôle autonome) **est inclus dans ce dépôt** : aucun téléchargement ni réentraînement. Les autres artefacts `models/*.joblib` ne sont pas versionnés.
+
+Évaluation en direct (10 000 premières lignes, environ 10 s sur CPU, sans réseau) :
+
+```bash
+python scripts/run_inference.py <fichier.csv> --out submissions/live.csv
+```
 
 ```bash
 # Windows PowerShell : $env:PYTHONPATH="src"

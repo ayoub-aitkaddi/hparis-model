@@ -28,3 +28,6 @@ venv/
 .idea/
 .DS_Store
 .env
+
+# --- Final v7 checkpoint, versioned so the live evaluation runs from a plain clone ---
+!models/v7_final_s14.joblib
