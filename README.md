@@ -2,7 +2,7 @@
 
 **Emotion in parliamentary speeches, without labels** · [Live site (PRISM)](https://ayoub-aitkaddi.github.io/hparis-model/)
 
-This model predicts the valence (negative to positive) and arousal (calm to activated) of parliamentary speeches in English and French. It was built for the Hi!ckathon 2026 (HEC Paris, Institut Polytechnique de Paris, Hi! PARIS), whose theme was AI and Democracy.
+This model predicts the valence (negative to positive) and arousal (calm to activated) of parliamentary speeches in English and French. It was built for the Hi!ckathon 2026 (HEC Paris, Institut Polytechnique de Paris, Hi! PARIS), whose theme was AI and Democracy. The team finished 14th out of 65 in the final assessment.
 
 The corpus covers four chambers from 1988 to 2026: the French Assemblée nationale and Sénat, the UK House of Commons and the US Congress. That is 869,896 training speeches and 372,812 test speeches, plus 438,394 Italian speeches for an international comparison.
 
@@ -30,7 +30,7 @@ The first two columns use no political labels. The last two are out-of-fold, wit
 Other figures:
 
 - **French bridge.** It reproduces the English teacher from the provided columns with an out-of-fold correlation of 0.92 for valence and 0.90 for arousal (150,000 speeches, 5 folds grouped by session).
-- **Leaderboard.** The team's final submission scored a Lin's concordance (CCC) of 0.52 for valence and 0.38 for arousal. CCC was the official metric.
+- **Leaderboard.** On the official leaderboard, v7 scored a Lin's concordance (CCC) of 0.54 for valence and 0.71 for arousal. The earlier versions scored 0.50 / 0.29 (v5) and 0.48 / 0.54 (v6). CCC was the official metric.
 - **Cost.** It predicts 10,000 speeches in 13.6 s on a laptop CPU, with a 461 MB memory peak, from a single model file, without GPU or network.
 - **Checks.** 154 tests pass, and `ruff` reports no issues.
 
@@ -86,7 +86,7 @@ site/              PRISM, the Task 2 web page
 
 ## PRISM, the Task 2 site
 
-The contest had a second task: use the predictions to say something about democratic debate. PRISM reads the predicted emotion of each speech against its context (topic, institution, period) and separates two effects: a chamber talking about different topics, or a chamber talking about the same topics in a different tone. One result: since 2022, the Assemblée nationale speaks in a more heated tone on the same topics, while the Sénat does not.
+The contest had a second task: use the predictions to say something about democratic debate. PRISM reads the predicted emotion of each speech against its context (topic, institution, period) and separates two effects: a chamber talking about different topics, or a chamber talking about the same topics in a different tone. One result: since 2022, the Assemblée nationale speaks in a more heated tone on the same topics, while the Sénat does not. The analysis was run on the predictions of an earlier team submission (CCC 0.52 / 0.38), frozen before v7 was finished.
 
 Live page: **https://ayoub-aitkaddi.github.io/hparis-model/**
 

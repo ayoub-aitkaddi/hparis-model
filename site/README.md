@@ -1,6 +1,6 @@
 # PRISM
 
-PRISM (Parliamentary Rhetoric Intelligence through Semantic Modeling) is the web page for Task 2 of the Hi!ckathon 2026. It reads the emotion predicted by the model in this repository against the context of each speech: topic, institution and period.
+PRISM (Parliamentary Rhetoric Intelligence through Semantic Modeling) is the web page for Task 2 of the Hi!ckathon 2026. It reads the emotion predicted for each speech against its context: topic, institution and period. The predictions come from an earlier team submission (CCC 0.52 / 0.38), frozen before the v7 model in this repository was finished.
 
 It is a static page. There is no backend, no model runs in the browser and nothing is retrained. The charts use Plotly, loaded from cdnjs.
 
