@@ -1,113 +1,108 @@
 # Hi!ckathon Hi!Paris
 
-Predict the **emotional tone** of parliamentary speeches:
-`valence_chunks_weighted_mean` and `arousal_chunks_weighted_mean` (multi-output regression).
+**Emotion in parliamentary speeches, without labels**
 
-**Team:** 6 people · **Duration:** 2-day sprint → see [docs/SPRINT_PLAN.md](docs/SPRINT_PLAN.md)
+This model predicts the valence (negative to positive) and arousal (calm to activated) of parliamentary speeches in English and French. It was built for the Hi!ckathon 2026 (HEC Paris, Institut Polytechnique de Paris, Hi! PARIS), whose theme was AI and Democracy.
 
-> 📜 **Contest rules:** [docs/Reglement_Hickathon2026.pdf](docs/Reglement_Hickathon2026.pdf). Read the
-> [checklist](docs/SPRINT_PLAN.md#contest-rules-checklist) before you code. ❌ No pretrained models,
-> ❌ no AutoML, ❌ no paid tools or APIs, ❌ no scraping. **All 4 deliverables are due before Sun 29 Nov 18:00.**
+The corpus covers four chambers from 1988 to 2026: the French Assemblée nationale and Sénat, the UK House of Commons and the US Congress. That is 869,896 training speeches and 372,812 test speeches, plus 438,394 Italian speeches for an international comparison.
 
-## Quick start
+Three constraints made the task unusual:
+
+- **No labels.** The official package has no training targets, so nothing can be fitted on the target directly.
+- **No pretrained models or APIs.** No BERT, no downloaded word vectors, no LLM. Everything is trained from scratch, on CPU.
+- **Half of the corpus is in French**, and there are no public human ratings of French political sentences.
+
+The approach follows from this: learn emotion where people have rated it (public English datasets), adapt it to political speech, then carry it over to the contest speeches, including the French ones.
+
+## Results
+
+Each step was kept only if it improved a measure held out from training. The table compares successive teacher models on political speech rated by humans:
+
+| Human benchmark | TF-IDF + Ridge | Teacher (PPMI+SVD) | + political labels | + punctuation (final) |
+|---|---|---|---|---|
+| Canadian Commons, valence (Spearman ρ) | 0.50 | 0.62 | 0.73 | 0.74 |
+| Canadian Commons, arousal (Spearman ρ) | 0.17 | 0.26 | 0.36 | 0.38 |
+| US Congress, pairwise accuracy | 0.79 | 0.82 | 0.85 | 0.85 |
+| ParlaSent (UK), valence (Spearman ρ) | 0.49 | 0.62 | 0.61 | 0.61 |
+
+The first two columns use no political labels. The last two are out-of-fold, with folds grouped by speaker.
+
+Other figures:
+
+- **French bridge.** It reproduces the English teacher from the provided columns with an out-of-fold correlation of 0.92 for valence and 0.90 for arousal (150,000 speeches, 5 folds grouped by session).
+- **Leaderboard.** The team's final submission scored a Lin's concordance (CCC) of 0.52 for valence and 0.38 for arousal. CCC was the official metric.
+- **Cost.** It predicts 10,000 speeches in 13.6 s on a laptop CPU, with a 461 MB memory peak, from a single model file, without GPU or network.
+- **Checks.** 154 tests pass, and `ruff` reports no issues.
+
+## How it works
+
+1. **English teacher, trained from scratch.** Word vectors (300 dimensions, 35,000 words) come from an SVD of a PPMI matrix built on 200,000 English contest speeches plus EmoBank sentences. Sentences are encoded with SIF weighting. The head blends a Ridge regression on TF-IDF and SIF vectors (weight 0.85) with a small MLP (0.15). It is trained on EmoBank human ratings and, for valence, SemEval-2018 V-reg.
+2. **Adaptation to political speech.** I added two human-rated political datasets: 1,020 sentences from Canadian Question Period (Cochrane et al., 2022), and 5,346 pairwise judgments on 3,368 US Congress sentences (Gennaro and Ash, 2022). The pairs are turned into scores with a Bradley-Terry model written from scratch. The domain weights are chosen by cross-validation grouped by speaker, under the constraint of not losing more than 0.01 on EmoBank.
+3. **Punctuation.** The tokenizer keeps `!`, `?`, `...` and all-caps words, and five explicit punctuation features are added. In transcripts, much of the arousal is carried by these marks.
+4. **French bridge.** Running an English model on French text would be arbitrary. Instead, a LightGBM + MLP model learns to reproduce the teacher's score on 150,000 English speeches, using only the 173 columns provided by the organizers (lexicon scores, averaged GloVe vectors, rhetorical markers, all computed on an English translation). An adversarial check drops 6 columns that give away the language (AUC above 0.70 for separating English from French).
+5. **Common scale and final blend.** The teacher's scale is not standardised per language, so real differences between chambers are kept. The scaling constants are fixed once, so a speech's score does not depend on the other rows in the batch. For valence, the teacher is blended with an earlier lexicon ensemble, 1:1 in English and 2:1 in French, because in French the teacher only reads the text through the bridge.
+
+Details: [docs/en/METHOD_V7.md](docs/en/METHOD_V7.md), and the two-page paper in French: [paper_v7/article_v7.pdf](paper_v7/article_v7.pdf).
+
+## Run the model
+
+The final model, `models/v7_final_s14.joblib` (55 MB), is included. No download or retraining is needed.
 
 ```bash
-git clone git@github.com:desire-del/hparis.git && cd hparis
-make setup            # venv + dependencies
-# put the raw files in data/raw/ (shared drive, NOT in git)
-make parquet          # one-off CSV -> parquet conversion (fast loading)
-make preprocess       # one-off: adds the columns below -> data/processed/*_prep.parquet
-make baseline         # CV + saves models/lgbm.joblib
-make submit           # writes submissions/<model>_<timestamp>.csv
-make emobank affect   # best label-free candidate so far (CCC V 0.43, A 0.34): docs/AFFECT_TRANSFER.md
+git clone https://github.com/ayoub-aitkaddi/hparis-model.git
+cd hparis-model
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python scripts/run_inference.py speeches.csv --out submissions/predictions.csv
 ```
 
-### v7 : lancer l’inférence
+The input CSV must have the contest's columns, including `id` and `clean_text`. The script reads the first 10,000 rows and writes one row per speech: `id`, `valence_chunks_weighted_mean`, `arousal_chunks_weighted_mean`. Preprocessing (sentence splitting, lexicon and embedding features, bridge inputs) happens inside `model.predict`.
 
-Prérequis : installer `requirements.txt`. Le modèle final `models/v7_final_s14.joblib` (55 Mo, point de contrôle autonome) **est inclus dans ce dépôt** : aucun téléchargement ni réentraînement. Les autres artefacts `models/*.joblib` ne sont pas versionnés.
+Tests: `python -m pytest -q`.
 
-Évaluation en direct (10 000 premières lignes, environ 10 s sur CPU, sans réseau) :
+## Retrain
 
-```bash
-python scripts/run_inference.py <fichier.csv> --out submissions/live.csv
-```
+Retraining needs the contest data in `data/raw/`, which cannot be redistributed (see Data below). The four steps are listed in [docs/en/RUN_V7.md](docs/en/RUN_V7.md). The longest one, the sentence-level transfer with the French bridge, takes about 25 minutes on CPU.
 
-```bash
-# Windows PowerShell : $env:PYTHONPATH="src"
-PYTHONPATH=src python -m hparis.live_predict --model models/v7_final_s14.joblib --nrows 10000
-```
-
-### Réentraîner la v7
-
-```bash
-# 1. Professeur neuronal appris de zéro (plongements PPMI+SVD sur nos discours + têtes EmoBank)
-PYTHONPATH=src python -m hparis.emobank_neural train
-# 2. Adaptation au discours politique (Cochrane 2022, Gennaro & Ash 2022) avec la ponctuation
-PYTHONPATH=src python -m hparis.polit_labels --model-path models/emobank_neural_polit_punct.joblib train --punctuation
-# 3. Imitation v7 : professeur phrase par phrase + pont français v2 (environ 25 min)
-PYTHONPATH=src python -m hparis.v7_mimic fit --teacher neural --teacher-path models/emobank_neural_polit_punct.joblib --bridge v2 --cache data/processed/bridge2_sample.joblib --out models/v7_mimic_polit_punct.joblib
-# 4. Modèle final : ensemble v5 + imitation, règle de mélange par langue
-PYTHONPATH=src python -m hparis.v7_blend build --preset s14 --v5 models/ensemble_v5_candidate.joblib --mimic models/v7_mimic_polit_punct.joblib --out models/v7_final_s14.joblib
-```
-
-Voir [docs/METHOD_V7.md](docs/METHOD_V7.md) et [docs/LIVE_EVAL.md](docs/LIVE_EVAL.md).
-
-## Data (`data/raw/`, gitignored: ~3.7 GB)
-
-| File | Content |
-|---|---|
-| `x_train_final.csv` | train set: `id`, `clean_text`, `date`, `source` + ~214 engineered features |
-| `x_test_final.csv` | test set (same columns) |
-| `y_test_zero.csv` | submission template (`id`, valence, arousal) |
-| `x_Italia.csv` | extra Italian corpus (no `id`/`source`) |
-| `sample_x_test.*` | 10k-row sample **of train** (not test!) for quick tests |
-| `Features_dictionary_EN_FR.xlsx` | feature descriptions |
-| `dictionnaire_thematiques_parlement.xlsx` | parliamentary themes dictionary |
-
-> ⚠️ The **train targets** (`y_train`) are **not in the official package** (both archives checked). Ask the
-> organisers, then set the path in `src/hparis/config.py`.
-
-📊 **Before modelling, read [docs/PROBLEM.md](docs/PROBLEM.md) (problem statement) and
-[docs/DATA_AUDIT.md](docs/DATA_AUDIT.md) (data audit).** Key point: cross-validation must be grouped by
-text (`hparis.cv.make_folds`), like the official split.
-
-Feature families: `log_n_*` / punctuation (style), `nrc_V/A/D_*` (emotion lexicon),
-`glove_mean_*` (embeddings), `native_*` / `en_*` (rhetoric), `ctx_*` (contextual emotion).
-
-## Preprocessing (`make preprocess`)
-Load the result with `load(config.TRAIN_PREP)` (same for `TEST_PREP` and `ITALIA_PREP`). Nothing is removed and
-no provided value is changed: the columns below are **added**. Full documentation (in French: why each step, rules,
-figures, how to use the flags): [docs/PREPROCESSING.md](docs/PREPROCESSING.md).
-
-| Column(s) | Meaning |
-|---|---|
-| `year`, `date_parsed`, `date_valid` | year always readable; strict date, `NaT` for the 6 dates with month `00` |
-| `lang` | `fr` (Assemblée, Sénat), `en` (Commons, Congress), `it` (Italia, which also gets `source="italia"`) |
-| `nrc_n_hits`, `nrc_no_hit` | number of NRC words; 1 when there is none, so all `nrc_*` stats are the **0.5 fallback, not a neutral score** |
-| `ctx_no_negative_word`, `ctx_no_positive_word`, `ctx_no_negation_scope`, `ctx_no_exclamation`, `ctx_no_question` | same idea for the `ctx_*` columns that fall back to 0.5 (rules in `hparis.preprocess.DEFAULT_RULES`, checked on every row; for `!` / `?`, the few real values from the English translation are kept unflagged) |
-| `text_norm`, `n_copies`, `n_copies_norm`, `is_formula` | lowercased text without punctuation; copies over train + test (exact, normalised); 1 for texts repeated ≥ 100 times |
-
-- `hparis.preprocess.mask_defaults(df)` turns the flagged 0.5 fallbacks into `NaN` (for models that handle missing values).
-- `hparis.columns.allowed_numeric_columns(df)` lists the allowed model inputs: no GloVe, no audience reactions, no duplicate column (team decision).
-
-## Layout
+## Repository layout
 
 ```
-src/hparis/       config · data · features · models · train · predict · evaluate
-notebooks/        01_eda · 02_features · 03_models · 04_nlp   (name files <initials>_<topic>.ipynb)
-scripts/          one-off utilities
-tests/            smoke tests (run before every PR)
-models/ submissions/ data/   (gitignored)
-docs/             sprint plan · problem statement · data audit · preprocessing
+src/hparis/        the package
+  emobank_neural.py   English teacher (PPMI+SVD vectors, SIF, Ridge + MLP)
+  polit_labels.py     adaptation to political speech, Bradley-Terry
+  bridge_v2.py        French bridge with the adversarial column check
+  v7_mimic.py         sentence-level teacher + bridge
+  v7_blend.py         final blend and fixed scaling constants
+  live_predict.py     inference entry point
+scripts/           run_inference.py and one-off utilities
+tests/             pytest suite
+models/            v7_final_s14.joblib (other artefacts are not versioned)
+docs/              notes written during the contest, in French; docs/en/ for the English versions
+paper_v7/          two-page method paper (French) and its figure
+reports/           experiment log and figures
+site/              PRISM, the Task 2 web page
 ```
 
-## Git workflow
-See [CONTRIBUTING.md](CONTRIBUTING.md). TL;DR: **all changes to `main` go through a Pull Request** — branch `<area>/<topic>`, small PRs, 1 review, `main` always runnable.
+## PRISM, the Task 2 site
+
+The contest had a second task: use the predictions to say something about democratic debate. PRISM reads the predicted emotion of each speech against its context (topic, institution, period) and separates two effects: a chamber talking about different topics, or a chamber talking about the same topics in a different tone. One result: since 2022, the Assemblée nationale speaks in a more heated tone on the same topics, while the Sénat does not.
+
+The page is in [site/](site/). Open `site/index.html`, or see [site/README.md](site/README.md) to serve it or publish it with GitHub Pages. It shows aggregates only. No speech text is published.
+
+## Data
+
+The contest dataset is not included. The rules (art. 7 bis) forbid redistributing it or keeping it after the contest. The public resources used for training and evaluation are EmoBank (Buechel and Hahn, 2017), SemEval-2018 Task 1 V-reg, Cochrane et al. (2022), Gennaro and Ash (2022), ParlaSent (Mochtak et al., 2024), NRC VAD and NRC Affect Intensity (Mohammad, 2018), the Warriner et al. (2013) norms and the VADER lexicon (Hutto and Gilbert, 2014).
+
+## Team
+
+Team hparis, six members. The team repository is [desire-del/hparis](https://github.com/desire-del/hparis).
+
+My part was the v7 model: the neural teacher, the adaptation to political speech, the French bridge v2, the sentence-level transfer, the final blend, the live evaluation script, and the two-page paper. The earlier v5 and v6 ensembles and the PRISM site were team work. Koffi Désiré Soussou started the site.
 
 ## Licence
+
 The present code is developed during a contest called « HI!CKATHON » organized at the request of
 HEC Paris and Institut Polytechnique de Paris, in the context of the Hi ! PARIS Center.
 
-Released under the **GNU LGPL v3 or later** ([COPYING.LESSER](COPYING.LESSER), which extends
-[COPYING](COPYING)), as required by Art. 10 of the contest rules. The dataset is **not** covered by this
-licence and must never be committed or redistributed.
+Released under the GNU LGPL v3 or later ([COPYING.LESSER](COPYING.LESSER), which extends [COPYING](COPYING)), as required by art. 10 of the contest rules. The dataset is not covered by this licence.
