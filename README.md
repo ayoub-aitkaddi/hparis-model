@@ -1,6 +1,6 @@
 # Hi!ckathon Hi!Paris
 
-**Emotion in parliamentary speeches, without labels**
+**Emotion in parliamentary speeches, without labels** · [Live site (PRISM)](https://ayoub-aitkaddi.github.io/hparis-model/)
 
 This model predicts the valence (negative to positive) and arousal (calm to activated) of parliamentary speeches in English and French. It was built for the Hi!ckathon 2026 (HEC Paris, Institut Polytechnique de Paris, Hi! PARIS), whose theme was AI and Democracy.
 
@@ -88,7 +88,9 @@ site/              PRISM, the Task 2 web page
 
 The contest had a second task: use the predictions to say something about democratic debate. PRISM reads the predicted emotion of each speech against its context (topic, institution, period) and separates two effects: a chamber talking about different topics, or a chamber talking about the same topics in a different tone. One result: since 2022, the Assemblée nationale speaks in a more heated tone on the same topics, while the Sénat does not.
 
-The page is in [site/](site/). Open `site/index.html`, or see [site/README.md](site/README.md) to serve it or publish it with GitHub Pages. It shows aggregates only. No speech text is published.
+Live page: **https://ayoub-aitkaddi.github.io/hparis-model/**
+
+The source is in [site/](site/), and [site/README.md](site/README.md) explains how to serve or republish it. It shows aggregates only. No speech text is published.
 
 ## Data
 
