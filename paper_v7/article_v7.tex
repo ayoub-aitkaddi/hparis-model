@@ -40,7 +40,7 @@
 \begin{center}
 {\Large\bfseries Apprendre l'émotion là où des humains l'ont notée, puis la transporter :\\[1pt]
 valence et éveil de discours parlementaires sans étiquettes ni modèle pré-entraîné}\\[4pt]
-{\small Hi!ckathon 2026 (HEC Paris, IP Paris, Hi!\,PARIS) · IA \& Démocratie · Équipe : [à compléter]}
+{\small Hi!ckathon 2026 (HEC Paris, IP Paris, Hi!\,PARIS) · IA \& Démocratie · Équipe hparis (6 membres)}
 \end{center}
 \vspace{2pt}}]
 
@@ -50,7 +50,7 @@ valence et éveil de discours parlementaires sans étiquettes ni modèle pré-en
 
 \textbf{Notre solution.} Puisque le corpus n'a pas de cible, nous \emph{apprenons l'émotion là où des humains l'ont notée}, puis nous la \emph{transportons} vers les discours qui n'en ont pas. Un professeur anglais appris de zéro est entraîné sur des notes humaines publiques, spécialisé au discours politique, puis transmis au français par un pont fondé sur les colonnes fournies. Tout est appris de zéro, sur CPU, à partir de nos données et de corpus et lexiques de recherche cités.
 
-\section{III. Approche scientifique}
+\section{II. Approche scientifique}
 
 \subsection{Prétraitement et prévention des fuites}
 Les plis de validation sont toujours groupés : par texte exact (21,5\,\% de doublons procéduraux), par séance (\texttt{source|date}) ou par orateur. Les colonnes de réaction de l'assemblée (applaudissements, rires, interruptions) sont \textbf{exclues de toutes les entrées} et servent seulement de critère externe de validité. Les discours sont découpés en phrases ; la tokenisation conserve la ponctuation expressive.
@@ -88,7 +88,7 @@ Les plis de validation sont toujours groupés : par texte exact (21,5\,\% de dou
 \textbf{Robustesse.} Validation croisée groupée partout ; validation adverse contre les biais de langue ; la note d'un discours ne dépend pas du lot (écart maximal $< 10^{-7}$ entre 10\,000 lignes et test entier). Sur le pont v6, deux ponts appris sur des parlements anglais disjoints (UK seul, US seul) donnent des notes françaises très proches ($r = 0{,}955$ en valence, $0{,}953$ en éveil) et trois graines donnent $r \geq 0{,}997$.
 \textbf{Équité.} Analyse par parlement, décennie et longueur avec intervalles bootstrap (v6) : l'éveil reste indépendant de la longueur dans chaque chambre ($|\rho| < 0{,}09$) ; seules les interventions de 10 mots ou moins restent fragiles. Aucune analyse ne porte sur un individu nommé.
 
-\section{IV. Résultats et perspectives}
+\section{III. Résultats et perspectives}
 
 \begin{figure}[t]
 \centering

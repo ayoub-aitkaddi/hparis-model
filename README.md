@@ -44,7 +44,7 @@ Other figures:
 4. **French bridge.** Running an English model on French text would be arbitrary. Instead, a LightGBM + MLP model learns to reproduce the teacher's score on 150,000 English speeches, using only the 173 columns provided by the organizers (lexicon scores, averaged GloVe vectors, rhetorical markers, all computed on an English translation). An adversarial check drops 6 columns that give away the language (AUC above 0.70 for separating English from French).
 5. **Common scale and final blend.** The teacher's scale is not standardised per language, so real differences between chambers are kept. The scaling constants are fixed once, so a speech's score does not depend on the other rows in the batch. For valence, the teacher is blended with an earlier lexicon ensemble, 1:1 in English and 2:1 in French, because in French the teacher only reads the text through the bridge.
 
-Details: [docs/en/METHOD_V7.md](docs/en/METHOD_V7.md), and the two-page paper in French: [paper_v7/article_v7.pdf](paper_v7/article_v7.pdf).
+Details: [docs/en/METHOD_V7.md](docs/en/METHOD_V7.md), and the two-page paper in French: [paper_v7/article_v7.pdf](paper_v7/article_v7.pdf), also online at https://ayoub-aitkaddi.github.io/hparis-model/materials/paper_v7.pdf.
 
 ## Run the model
 
