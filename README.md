@@ -36,6 +36,8 @@ Other figures:
 
 ## How it works
 
+![How the v7 model works](docs/figures/v7_pipeline.png)
+
 1. **English teacher, trained from scratch.** Word vectors (300 dimensions, 35,000 words) come from an SVD of a PPMI matrix built on 200,000 English contest speeches plus EmoBank sentences. Sentences are encoded with SIF weighting. The head blends a Ridge regression on TF-IDF and SIF vectors (weight 0.85) with a small MLP (0.15). It is trained on EmoBank human ratings and, for valence, SemEval-2018 V-reg.
 2. **Adaptation to political speech.** I added two human-rated political datasets: 1,020 sentences from Canadian Question Period (Cochrane et al., 2022), and 5,346 pairwise judgments on 3,368 US Congress sentences (Gennaro and Ash, 2022). The pairs are turned into scores with a Bradley-Terry model written from scratch. The domain weights are chosen by cross-validation grouped by speaker, under the constraint of not losing more than 0.01 on EmoBank.
 3. **Punctuation.** The tokenizer keeps `!`, `?`, `...` and all-caps words, and five explicit punctuation features are added. In transcripts, much of the arousal is carried by these marks.
